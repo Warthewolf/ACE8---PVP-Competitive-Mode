@@ -132,7 +132,7 @@ async function reports() {
 // ---- scans
 async function scans() {
   const rows = await call('GET', '/api/admin/integrity?limit=100');
-  return `<div class="ttl"><h1>Scans</h1><div class="note">The companion's mod scans, newest first.</div></div>
+  return `<div class="ttl"><h1>Scans</h1><div class="note">Integrity scans from the pilots' installs, newest first.</div></div>
     ${rows.length ? `<table class="admin-table"><thead><tr><th>When</th><th>Pilot</th><th>Build</th><th>Verdict</th><th>Findings</th></tr></thead><tbody>
     ${rows.map((r) => `<tr><td>${when(r.created_at)}</td><td>${esc(r.name)}</td><td>${esc(r.game_version)}</td><td><span class="badge ${esc(r.verdict)}">${esc(r.verdict)}</span></td>
       <td>${(r.findings || []).slice(0, 6).map((f) => `<code>${esc(f.code)}</code> ${esc(f.path || f.detail || '')}`).join('<br>')}${(r.findings || []).length > 6 ? `<br>+${r.findings.length - 6} more` : ''}</td></tr>`).join('')}

@@ -7,6 +7,7 @@
   <title>RVNG Admin</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;400;600&family=Jost:wght@400;500;600&family=Share+Tech+Mono&display=swap">
   <link rel="stylesheet" href="/styles.css">
+  <script src="/theme.js"></script>
   <script src="/admin.js" defer></script>
 </head>
 <body class="admin">
@@ -20,7 +21,7 @@
       <a href="#scans" data-tab="scans">Scans</a>
       <a href="#build" data-tab="build">Build &amp; mods</a>
     </nav>
-    <div class="side"><button class="btn-line" type="button" id="signout" hidden>Sign out</button></div>
+    <div class="side"><button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path class="moon" d="M16 12.2A6.6 6.6 0 0 1 7.8 4 6.6 6.6 0 1 0 16 12.2z"/><g class="sun"><circle cx="10" cy="10" r="3.4"/><path d="M10 2v2.2M10 15.8V18M2 10h2.2M15.8 10H18M4.3 4.3l1.6 1.6M14.1 14.1l1.6 1.6M4.3 15.7l1.6-1.6M14.1 5.9l1.6-1.6"/></g></svg></button> <button class="btn-line" type="button" id="signout" hidden>Sign out</button></div>
   </header>
 
   <main class="sheet admin-sheet">

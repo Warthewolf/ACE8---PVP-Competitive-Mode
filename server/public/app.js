@@ -57,7 +57,7 @@ function pilotRow(p, i) {
 const record = (p) => `${p.wins}–${p.losses}${p.draws ? `–${p.draws}` : ''}`;
 const fig = (label, value) => `<div><span class="box">${esc(label)}</span><div class="when">${esc(value)}</div></div>`;
 const leaderList = (rows) => (rows.length
-  ? `<div class="toolbar"><button type="button" data-allopen>All open <svg width="18" height="12" viewBox="0 0 18 12" fill="none" stroke="#555"><path d="M1 1l8 5 8-5M1 6l8 5 8-5"/></svg></button></div><div class="list">${rows.map(pilotRow).join('')}</div>`
+  ? `<div class="toolbar"><button type="button" data-allopen>All open <svg width="18" height="12" viewBox="0 0 18 12" fill="none" stroke="currentColor"><path d="M1 1l8 5 8-5M1 6l8 5 8-5"/></svg></button></div><div class="list">${rows.map(pilotRow).join('')}</div>`
   : '<div class="empty">No ranked matches yet.</div>');
 
 function matchCard(m) {
@@ -85,7 +85,7 @@ function eventRow(t, i) {
       <span class="plus" aria-hidden="true"></span>
     </div>
     <div class="drawer" id="e${i}">
-      <p>${t.champion != null ? `Champion: <b>${esc(t.champion_name)}</b>` : t.state === 'registration' ? `Registration is open. Join with <code>rvng join-event --id ${esc(t.id)}</code> in the companion app.` : 'Bracket in progress.'}</p>
+      <p>${t.champion != null ? `Champion: <b>${esc(t.champion_name)}</b>` : t.state === 'registration' ? 'Registration is open: join on the event\'s page.' : 'Bracket in progress.'}</p>
       <a class="btn-line" href="#/tournament/${t.id}">View bracket</a>
     </div>`;
 }
@@ -128,7 +128,8 @@ const routes = {
     return sheet(`<div class="profile-head">${avatar(p, 'big')}<div>${title(esc(p.name), `${badge(p.tier, p.tier)}${roleBadge(p.role)} ${p.status !== 'active' ? badge(p.status) : ''}`)}${bioText(p)}</div></div>${pnote(p)}
       <div class="figures">${p.rating == null ? fig('Tier', p.tier) : `${fig('Rating', p.rating)}${fig('Peak', p.peakRating)}`}${fig('Wins', p.wins)}${fig('Losses', p.losses)}${p.draws ? fig('Draws', p.draws) : ''}${fig('K/D', p.kd)}</div>
       <div class="bar">Integrity <span class="i">i</span></div>${integ}
-      <section>${title('Recent Matches', '', 'h2')}${matchGrid(p.matches.slice(0, 12))}</section>`);
+      <section>${title('Recent Matches', '', 'h2')}${matchGrid(p.matches.slice(0, 12))}</section>
+      ${reportForm(p)}`);
   },
 
   async matches(state = '') {
@@ -170,7 +171,12 @@ const routes = {
     const roundName = (r) => (r === t.rounds ? 'Championship Final' : r === t.rounds - 1 ? 'Semi-finals' : r === t.rounds - 2 ? 'Quarter-finals' : `Round ${r}`);
     let body;
     if (t.state === 'registration') {
-      body = `<div class="bar">Registered pilots · ${t.entrants.length}/${t.size} <span class="i">i</span></div>
+      const c = myCreds();
+      const inIt = c && t.entrants.some((e) => e.id === c.playerId);
+      const join = !c ? '<p class="hint">Sign in under <a href="#/me">My profile</a> to join.</p>'
+        : inIt ? '<p class="ok-note">You are in this event.</p>'
+          : t.entrants.length < t.size ? `<p><button type="button" class="btn-line" id="joinevent" data-event="${esc(t.id)}">Join this event</button></p><div id="joinout" role="status"></div>` : '';
+      body = `${join}<div class="bar">Registered pilots · ${t.entrants.length}/${t.size} <span class="i">i</span></div>
         <div class="chron">${t.entrants.length ? t.entrants.map((e) => `<p><a href="#/player/${e.id}"><b>${esc(e.name)}</b></a>${roleBadge(e.role)} <span class="box">${e.rating == null ? esc(e.tier) : Math.round(e.rating)}</span></p>`).join('') : '<p>No pilots yet.</p>'}</div>`;
     } else {
       const byRound = {};
@@ -197,7 +203,7 @@ const routes = {
       ['jet', 'Live aircraft stats', 'The mod reads each aircraft\'s flight parameters (top speed, turn rate, HP) from the running game. A change over 0.5% blocks the account from queueing.'],
       ['log', 'Cross-checked logs', 'Both pilots submit a match log. Scores, aircraft and duration must agree, and each pilot\'s top speed is checked using the <i>opponent\'s</i> log.'],
     ];
-    return sheet(`${title('Fair Play', 'Before every queue session the companion app and in-game mod submit an integrity report. Only a clean result can queue.')}
+    return sheet(`${title('Fair Play', 'Before every queue session the RVNG mod checks the game files and the game\'s combat tables and sends an integrity report. Only a clean result can queue.')}
       <div class="frames">${checks.map(([art, cap, txt]) => `<div class="framed"><div class="fr">${tile({ art, cls: 'sq' })}</div><div class="cap">${cap}</div><p>${txt}</p></div>`).join('')}</div>
       <section><div class="bar">When a check fails <span class="i">i</span></div>
       <div class="chron"><p>The match is marked ${badge('disputed')} and reviewed by an admin. It does not change anyone's rating, and an event series waits for the ruling. Tampered aircraft data or injected code in a pilot's own scan or log puts that account under review.</p></div></section>`);
@@ -226,12 +232,29 @@ const routes = {
       <form class="form" id="bioform"><label>Bio <small id="biocount"></small><textarea name="bio" id="bio" rows="5" maxlength="300">${esc(me.bio)}</textarea></label>
         <p class="hint">Up to 300 characters. It shows on your public page right away.</p>
         <button>Save bio</button></form>
+      <form class="form" id="settingsform"><label class="check"><input type="checkbox" id="hiderating" ${me.ratingHidden ? 'checked' : ''}>
+        Show only my tier on the website, not my rating</label></form>
       <div id="meout" role="status"></div>
       <p><button type="button" id="meout-signout" class="btn-line">Sign out</button></p>`);
   },
 
+  async install() {
+    const steps = [
+      ['Get UE4SS', 'RVNG runs on UE4SS 3.0.1 for ACE COMBAT 8 (dwmapi.dll next to <code>AceCombat8.exe</code> and a <code>ue4ss</code> folder). Keep its settings as they come: ranked play checks the loader\'s files too.'],
+      ['Copy RVNG in', 'Download Project RVNG from its Nexus Mods page, close the game, and copy the zip\'s <code>ue4ss</code> folder into <code>...\\steamapps\\common\\ACE COMBAT 8\\Game\\Binaries\\Win64\\</code>, letting Windows merge the folders.'],
+      ['Make your account', '<a href="#/register">Sign up</a>, click <b>Download credentials.json</b>, and save the file in <code>...\\ACE COMBAT 8\\ProjectRVNG\\bridge\\</code> (RVNG makes that folder the first time the game starts with it; you can also make it yourself).'],
+      ['Play', 'Start the game from Steam as usual, then MULTIPLAYER &gt; RANKED 1V1 or CASUAL 1V1. The first file check takes a few minutes, after that seconds. There\'s nothing else to run.'],
+    ];
+    return sheet(`${title('Get RVNG', 'A normal UE4SS mod: copy it in, sign up, play.')}
+      <div class="chron">${steps.map(([h, t], i) => `<p><span class="box">${i + 1}</span> <b>${h}</b><br>${t}</p>`).join('')}</div>
+      <div class="bar gap">If something says no <span class="i">i</span></div>
+      <div class="chron"><p><b>SCAN FAILED</b> names the file that isn't from a clean install: another mod, a trainer, or a tool's leftover. Remove it, or verify the game files in Steam, and press again.</p>
+        <p><b>NO ACCOUNT</b>: step 3 isn't done yet, or the file isn't in the bridge folder.</p>
+        <p>RVNG's log is in <code>...\\Win64\\ue4ss\\Mods\\ProjectRVNG\\logs\\</code>. Send the newest file with a report.</p></div>`);
+  },
+
   async register() {
-    return sheet(`${title('Sign up', 'Create a pilot account, then run the companion app next to the game.')}
+    return sheet(`${title('Sign up', 'Create a pilot account, then save its credentials.json in your game folder\'s ProjectRVNG\\bridge folder.')}
       <form class="form" id="reg"><label>Callsign<input name="name" required minlength="3" maxlength="24" pattern="[A-Za-z0-9_\\-][A-Za-z0-9_\\- ]*[A-Za-z0-9_\\-]" autocomplete="nickname"
         title="3-24 characters: letters, digits, space, _ or -, not starting or ending with a space"></label>
       <button>Register</button><div id="regout"></div></form>`);
@@ -281,7 +304,7 @@ document.addEventListener('submit', async (e) => {
     form.dataset.done = '1';
     const creds = { server: location.origin, apiKey: d.apiKey, apiSecret: d.apiSecret, playerId: d.id, name: d.name };
     const text = JSON.stringify(creds, null, 2) + '\n';
-    out.innerHTML = `<p><b>Welcome, ${esc(d.name)}.</b> Download <code>credentials.json</code> and put it in the folder you run the companion app from (or next to <code>rvng.js</code>). It is shown only once.</p>
+    out.innerHTML = `<p><b>Welcome, ${esc(d.name)}.</b> Download <code>credentials.json</code> and save it in your game folder's <code>ProjectRVNG\\bridge</code> folder (<code>...\\steamapps\\common\\ACE COMBAT 8\\ProjectRVNG\\bridge\\</code>): RVNG signs in with it when the game starts. It is shown only once, so keep a copy. The same file signs you in under <a href="#/me">My profile</a>.</p>
       ${d.status === 'pending' ? '<p class="pending-note">This server is invite-only: your account is waiting for an admin to let you in. You can queue once you are approved.</p>' : ''}
       <p><button type="button" id="regsave">Download credentials.json</button></p>
       <pre class="secret">${esc(text)}</pre>`;
@@ -299,7 +322,7 @@ document.addEventListener('submit', async (e) => {
 });
 
 // ---------- the pilot's own profile: requests signed in the browser with credentials.json ----------
-// The same signature as the companion app (client/lib/sign.js). The secret never leaves this tab's sessionStorage.
+// The same signature as the mod's (native/companion.h) and the Node companion's (client/lib/sign.js). The secret never leaves this tab's sessionStorage.
 const CREDS_KEY = 'rvng.creds';
 function myCreds() {
   try { const c = JSON.parse(sessionStorage.getItem(CREDS_KEY)); return c && c.apiKey && c.apiSecret ? c : null; } catch { return null; }
@@ -323,6 +346,21 @@ async function signed(method, path, payload) {
   if (!r.ok) throw Object.assign(new Error(d.error || `HTTP ${r.status}`), { status: r.status });
   return d;
 }
+// Report a pilot to the admins (POST /api/reports, signed): on a pilot's page once you're signed in under My profile
+function reportForm(p) {
+  const c = myCreds();
+  if (!c || c.playerId === p.id) return '';
+  const mine = (p.matches || []).filter((m) => m.host && m.guest && (m.host.id === c.playerId || m.guest.id === c.playerId)).slice(0, 10);
+  return `<details class="report"><summary>Report ${esc(p.name)} to the admins</summary>
+    <form class="form" id="reportform" data-player="${p.id}">
+      <label>Reason<select name="reason"><option value="cheating">Cheating</option><option value="griefing">Griefing</option>
+        <option value="abuse">Abuse</option><option value="other">Other</option></select></label>
+      ${mine.length ? `<label>Match (optional)<select name="match"><option value="">None</option>${mine.map((m) => `<option value="${esc(m.id)}">${ymd(m.createdAt)} · ${esc(m.host.name)} vs ${esc(m.guest.name)}</option>`).join('')}</select></label>` : ''}
+      <label>What happened <small>(up to 500 characters)</small><textarea name="details" rows="4" maxlength="500"></textarea></label>
+      <p class="hint">Reports go to the admins only. A report never changes anyone's rating by itself.</p>
+      <button>Send report</button><div id="reportout" role="status"></div></form></details>`;
+}
+
 const meSay = (text, bad) => { const o = document.getElementById('meout'); if (o) o.innerHTML = `<p class="${bad ? 'error' : 'ok-note'}">${esc(text)}</p>`; };
 
 // A photo: center-cropped to a square, 320 px, as JPEG (smaller until it fits the server's 200 KB).
@@ -348,7 +386,7 @@ document.addEventListener('change', async (e) => {
     try {
       const c = JSON.parse(await f.text());
       if (!c || typeof c.apiKey !== 'string' || typeof c.apiSecret !== 'string') throw new Error('x');
-      sessionStorage.setItem(CREDS_KEY, JSON.stringify({ apiKey: c.apiKey, apiSecret: c.apiSecret, name: c.name }));
+      sessionStorage.setItem(CREDS_KEY, JSON.stringify({ apiKey: c.apiKey, apiSecret: c.apiSecret, name: c.name, playerId: c.playerId }));
       render();
     } catch { meSay("That isn't a credentials.json from this site.", true); }
   } else if (e.target.id === 'photofile') {
@@ -361,6 +399,35 @@ document.addEventListener('change', async (e) => {
       meSay('Photo sent. It shows once an admin approves it.');
     } catch (err) { meSay(err.message, true); }
   }
+});
+document.addEventListener('change', async (e) => {
+  if (e.target.id !== 'hiderating') return;
+  try {
+    const me = await signed('POST', '/api/me/settings', { hideRating: e.target.checked });
+    meSay(me.ratingHidden ? `Your rating is hidden: the website shows your tier (${me.tier}) only.` : 'Your rating is shown again.');
+  } catch (err) { e.target.checked = !e.target.checked; meSay(err.message, true); }
+});
+document.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'reportform') return;
+  e.preventDefault();
+  const f = e.target; const out = document.getElementById('reportout');
+  const d = new FormData(f);
+  const body = { playerId: Number(f.dataset.player), reason: d.get('reason'), details: String(d.get('details') || '') };
+  if (d.get('match')) body.matchId = String(d.get('match'));
+  try {
+    const r = await signed('POST', '/api/reports', body);
+    f.querySelector('button').disabled = true;
+    out.innerHTML = `<p class="ok-note">Report #${esc(r.id)} sent. An admin will look at it.</p>`;
+  } catch (err) { out.innerHTML = `<p class="error">${esc(err.message)}</p>`; }
+});
+document.addEventListener('click', async (e) => {
+  if (e.target.id !== 'joinevent') return;
+  const out = document.getElementById('joinout');
+  e.target.disabled = true;
+  try {
+    await signed('POST', `/api/tournaments/${encodeURIComponent(e.target.dataset.event)}/register`);
+    await render();
+  } catch (err) { e.target.disabled = false; out.innerHTML = `<p class="error">${esc(err.message)}</p>`; }
 });
 document.addEventListener('input', (e) => {
   if (e.target.id === 'bio') document.getElementById('biocount').textContent = `${[...e.target.value].length}/300`;

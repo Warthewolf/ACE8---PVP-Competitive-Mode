@@ -69,6 +69,14 @@ test('website: own routes only, robust rendering, byes, keyboard links, one-time
       await page.waitForTimeout(1200);
       assert.equal(await page.locator('#view h1').first().textContent(), 'Fair Play');
 
+      // Get RVNG: the install steps for the plain mod (no companion app to run)
+      await page.click('.gnav a[data-nav=install]');
+      await page.waitForFunction(() => document.querySelector('#view h1')?.textContent === 'Get RVNG');
+      const steps = await page.textContent('#view');
+      assert.match(steps, /ProjectRVNG\\bridge/);
+      assert.match(steps, /nothing else to run/i);
+      assert.doesNotMatch(steps, /companion/i);
+
       assert.deepEqual(errors, []);
     } finally { await browser.close(); await env.close(); }
   });

@@ -9,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300&family=Jost:wght@400;500;600&family=Share+Tech+Mono&display=swap">
   <link rel="stylesheet" href="/styles.css">
+  <script src="/theme.js"></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -20,8 +21,9 @@
       <a href="#/matches" data-nav="matches">Matches</a>
       <a href="#/tournaments" data-nav="tournaments">Events</a>
       <a href="#/integrity" data-nav="integrity">Fair Play</a>
+      <a href="#/install" data-nav="install">Get RVNG</a>
     </nav>
-    <div class="side"><a href="#/me" data-nav="me">My profile</a> <a class="btn-line" href="#/register">Sign up</a></div>
+    <div class="side"><button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path class="moon" d="M16 12.2A6.6 6.6 0 0 1 7.8 4 6.6 6.6 0 1 0 16 12.2z"/><g class="sun"><circle cx="10" cy="10" r="3.4"/><path d="M10 2v2.2M10 15.8V18M2 10h2.2M15.8 10H18M4.3 4.3l1.6 1.6M14.1 14.1l1.6 1.6M4.3 15.7l1.6-1.6M14.1 5.9l1.6-1.6"/></g></svg></button> <a href="#/me" data-nav="me">My profile</a> <a class="btn-line" href="#/register">Sign up</a></div>
   </header>
 
   <div id="view"></div>
@@ -29,14 +31,14 @@
   <div class="sheet-end">Project RVNG is a community project. Not affiliated with or endorsed by Bandai Namco Entertainment Inc. ACE COMBAT is a trademark of its respective owner.</div>
   <footer class="foot">
     <nav aria-label="Footer">
-      <a href="#/leaderboard">Leaderboard</a><a href="#/matches">Matches</a><a href="#/tournaments">Events</a><a href="#/integrity">Fair Play</a><a href="#/register">Sign up</a>
+      <a href="#/leaderboard">Leaderboard</a><a href="#/matches">Matches</a><a href="#/tournaments">Events</a><a href="#/integrity">Fair Play</a><a href="#/install">Get RVNG</a><a href="#/register">Sign up</a>
     </nav>
     <a class="logo" href="#/">PROJECT <span>RVNG</span></a>
     <div>Ranked 1v1 for modded ACE COMBAT 8 multiplayer</div>
   </footer>
 
   <button class="totop" type="button" aria-label="Back to top">
-    <svg viewBox="0 0 30 30" fill="none" stroke="#666" stroke-width="1"><path d="M3 4h24M15 9v18M5 19l10-10 10 10"/></svg>
+    <svg viewBox="0 0 30 30" fill="none" stroke="currentColor" stroke-width="1"><path d="M3 4h24M15 9v18M5 19l10-10 10 10"/></svg>
   </button>
 </body>
 </html>

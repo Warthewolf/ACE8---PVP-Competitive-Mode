@@ -74,6 +74,36 @@ test('website: my profile, a bio and an approved photo', { skip: !chromium && 'p
     await page.goto(env.url + '/#/me');
     await page.waitForSelector('#bioform');
     assert.equal(await page.$('#photodel'), null, 'nothing left to remove');
+    // the settings the companion's command line had: hide my rating, report a pilot
+    await page.check('#hiderating');
+    await page.waitForFunction(() => /Your rating is hidden/.test(document.getElementById('meout').textContent));
+    assert.equal((await (await fetch(`${env.url}/api/players/${me.id}`)).json()).rating, null, 'the rating is hidden');
+    await page.uncheck('#hiderating');
+    await page.waitForFunction(() => /shown again/.test(document.getElementById('meout').textContent));
+    const rival = await env.register('Rival');
+    await page.goto(env.url + `/#/player/${rival.id}`);
+    await page.waitForSelector('details.report');
+    await page.click('details.report summary');
+    await page.selectOption('#reportform select[name=reason]', 'griefing');
+    await page.fill('#reportform textarea', 'rammed me <b>twice</b>');
+    await page.click('#reportform button');
+    await page.waitForFunction(() => /Report #\d+ sent/.test(document.getElementById('reportout').textContent));
+    const [rep] = await env.admin('GET', '/api/admin/reports?state=open');
+    assert.deepEqual([rep.reason, rep.details, rep.reported.id], ['griefing', 'rammed me <b>twice</b>', rival.id]);
+    await page.goto(env.url + `/#/player/${me.id}`);
+    await page.waitForSelector('.profile-head');
+    assert.equal(await page.$('details.report'), null, 'no report form on your own page');
+
+    // joining an event (rvng join-event before): the event's page, signed in
+    const cup = await env.admin('POST', '/api/admin/tournaments', { name: 'Night Cup', size: 4, bestOf: 1, finalBestOf: 1 });
+    await page.goto(env.url + `/#/tournament/${cup.id}`);
+    await page.waitForSelector('#joinevent');
+    await page.click('#joinevent');
+    await page.waitForFunction(() => /You are in this event/.test(document.getElementById('view').textContent));
+    assert.ok((await (await fetch(`${env.url}/api/tournaments/${cup.id}`)).json()).entrants.some((x) => x.id === me.id));
+
+    await page.goto(env.url + '/#/me');
+    await page.waitForSelector('#bioform');
     await page.click('#meout-signout');
     await page.waitForSelector('#credfile');
     assert.equal(await page.evaluate(() => sessionStorage.getItem('rvng.creds')), null);
