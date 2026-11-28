@@ -551,6 +551,9 @@ function matchView(db, m, viewerId) {
     id: m.id, state: m.state, mode: m.mode || 'ranked', rules: json(m.rules, {}), gameVersion: m.game_version, seriesId: m.series_id,
     host: publicPlayer(pa, { self: viewerId === m.player_a }), guest: publicPlayer(pb, { self: viewerId === m.player_b }),
     score: m.score_a == null ? null : { host: m.score_a, guest: m.score_b },
+    // Kills credited when the result was applied (from the logs; null until then, and after a void). The score is the
+    // game's own (a native deathmatch's points), so it is never shown as kills (2026-11-28: a host's 10685 read "Kills").
+    kills: m.kills_a == null ? null : { host: m.kills_a, guest: m.kills_b },
     winner: m.winner, ratingDelta: deltaView(m, !!pa?.hide_rating, !!pb?.hide_rating, viewerId),
     flags: json(m.flags, []), createdAt: m.created_at, verifiedAt: m.verified_at,
   };
@@ -786,7 +789,16 @@ function resolveDispute(db, matchId, { winner, scoreHost = 0, scoreGuest = 0, vo
       if (!outcome) throw new HttpError(400, 'winner must be host, guest or draw');
       const sh = Number(scoreHost); const sg = Number(scoreGuest);
       if (!Number.isSafeInteger(sh) || !Number.isSafeInteger(sg) || sh < 0 || sg < 0) throw new HttpError(400, 'scores must be non-negative integers');
-      applyResult(db, m, outcome, sh, sg, null, null);
+      // A native deathmatch's score is points, not kills: its kills and deaths come from the pilots' own logs (each
+      // pilot's own claim), never from the score the admin enters (2026-11-28: a host's 10685 points would have been
+      // credited as 10685 kills). Without both logs (older formats score in kills): the score, as before.
+      const reps = db.prepare('SELECT player_id, report FROM match_reports WHERE match_id = ?').all(m.id);
+      const repOf = (pid) => { const r = reps.find((x) => x.player_id === pid); return r ? json(r.report, null) : null; };
+      const ra = repOf(m.player_a); const rb = repOf(m.player_b);
+      const native = (r) => r && r.format === 'native_dm' && isPlainObject(r.self)
+        && Number.isSafeInteger(r.self.kills) && Number.isSafeInteger(r.self.deaths);
+      if (native(ra) && native(rb)) applyResult(db, m, outcome, sh, sg, ra, rb);
+      else applyResult(db, m, outcome, sh, sg, null, null);
     }
     return getMatch(db, m.id);
   });

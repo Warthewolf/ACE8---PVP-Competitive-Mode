@@ -96,3 +96,43 @@ test('native deathmatch end to end: two agreeing result.json logs verify the mat
     assert.equal(lb[0].kills, 2);
   } finally { await env.close(); }
 });
+
+test('native deathmatch: the score is points, never kills (the match page and an admin\'s resolution)', async () => {
+  // 2026-11-28: a host's 10685 points showed under "Kills" on the match page, and resolving the disputed match would have
+  // credited 10685 kills. Kills come from the logs; the public match shows them apart from the score.
+  const env = await setup();
+  try {
+    const a = await env.register('Trigger'); const b = await env.register('Mihaly');
+    for (const p of [a, b]) {
+      const s = await p.call('POST', '/api/integrity/report', env.cleanReport());
+      await p.call('POST', '/api/queue/join', { integrityToken: s.integrityToken, region: 'eu' });
+    }
+    const sa = await a.call('GET', '/api/queue/status');
+    const host = sa.match.role === 'host' ? a : b;
+    const guest = host === a ? b : a;
+    const id = sa.match.id;
+    await host.call('POST', `/api/matches/${id}/link`, { steamId: '76561190000000011' });
+    await guest.call('POST', `/api/matches/${id}/link`, { steamId: '76561190000000022' });
+    // the night's logs: the host 4 kills / 10685 points, the guest 0 kills / 979; the host's own deaths miscounted
+    await host.call('POST', `/api/matches/${id}/report`, nativeLog({ k: 4, d: 4, s: 10685.0, os: 979.0 }));
+    const r2 = await guest.call('POST', `/api/matches/${id}/report`, nativeMirror({ k: 4, d: 0, s: 10685.0, os: 979.0 }));
+    assert.equal(r2.state, 'disputed');
+    let pub = await (await fetch(`${env.url}/api/matches/${id}/public`)).json();
+    assert.deepEqual(pub.score, { host: 10685, guest: 979 });
+    assert.equal(pub.kills, null, 'no kills shown before a result is applied');
+    const done = await env.admin('POST', `/api/admin/matches/${id}/resolve`, { winner: 'host', scoreHost: 10685, scoreGuest: 979 });
+    assert.equal(done.state, 'verified');
+    pub = await (await fetch(`${env.url}/api/matches/${id}/public`)).json();
+    assert.deepEqual(pub.kills, { host: 4, guest: 0 }, 'kills from the logs, not the score');
+    const lb = await (await fetch(env.url + '/api/leaderboard')).json();
+    const h = lb.find((p) => p.id === host.id); const g = lb.find((p) => p.id === guest.id);
+    assert.equal(h.kills, 4, 'the host\'s kills: 4, not 10685');
+    assert.equal(g.kills, 0);
+    // voided again: undone by the same numbers
+    await env.admin('POST', `/api/admin/matches/${id}/resolve`, { void: true });
+    const lb2 = await (await fetch(env.url + '/api/leaderboard')).json();
+    const h2 = lb2.find((p) => p.id === host.id);
+    assert.ok(!h2 || h2.kills === 0, 'the kills taken back (or off the board with no games)');
+    assert.equal((await (await fetch(`${env.url}/api/matches/${id}/public`)).json()).kills, null);
+  } finally { await env.close(); }
+});
