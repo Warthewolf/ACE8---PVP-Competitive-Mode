@@ -20,8 +20,8 @@
 #include "win32_min.h"
 #include "sigs.h"
 
-#define RT_VERSION    L"0.5.4"
-#define RT_VERSION_A  "0.5.4"
+#define RT_VERSION    L"0.5.5"
+#define RT_VERSION_A  "0.5.5"
 #define MOD_NAME      L"ProjectRVNG"
 #define PATH_CAP      1024
 #define EXPORT        __declspec(dllexport)
@@ -1381,6 +1381,7 @@ static void LbRegister(uint8_t* gm)
     uint8_t* phys = RP(n, 0x98);
     g_lbPhysVt = phys ? RP(phys, 0) : NULL;
     g_lbLocal = local; g_lbCopy = copy; g_lbLocalN = n; g_lbCopyN = copyN;
+    g_clockSamples = 0; g_clockSkewMs = -1; g_clockSkewMaxMs = -1;   /* (each match's own: ClockSample) */
     ActorLoc(copy, g_lbStart);
     LogKeys(sm, L"after");
     Log(L"test 4: registered: local %p N %p (key %p), copy %p N %p (key %p); Physics fill exe+%x, Physics vtable exe+%x; mirror %d cm ahead",
@@ -1404,7 +1405,9 @@ static void ClockSample(uint8_t* obj)
     if (!now) return;
     int64_t d = now - (int64_t)R64(obj, 8);
     int32_t ms = (int32_t)((d < 0 ? -d : d) / 10000);
-    g_clockSkewMs = ms; if (ms > g_clockSkewMaxMs) g_clockSkewMaxMs = ms; ++g_clockSamples;
+    /* (0.5.5) the largest difference leaves out the first 25 messages (2 s): with the local plane role 3 the game stamps
+     * its first Physics messages before its clock settles (2169 ms on the first 4 in dm_p, then 0-1 ms all match) */
+    g_clockSkewMs = ms; if (g_clockSamples >= 25 && ms > g_clockSkewMaxMs) g_clockSkewMaxMs = ms; ++g_clockSamples;
 }
 static void WireOut(Link* L, uint8_t* obj, int phys);
 /* D1 in an RVNG match (loopback): Send replaced; nothing is ever passed on. Outside one the game's own Send runs */
@@ -1966,7 +1969,9 @@ static int32_t g_d3Count;
 static uint8_t* BuildScoreUpdate(uint8_t* plane, uint32_t keyId);
 static void OnScoreFn(void* victim, float dmg, void* attacker, uint8_t weaponId, uint8_t indirect)
 {
-    if (!g_cfg.loopback || (!g_cfg.guest && !g_cfg.hit) || (g_cfg.guest && !g_matchGuest)) {
+    /* (0.5.5) a real match's host (wire 2) builds and sends the ScoreUpdate too: until 0.5.4 only test 7 (hit=1) did,
+     * so in a real match the guest (D4: its own score function off) would never have seen a score change */
+    if (!g_cfg.loopback || (!g_cfg.guest && !g_cfg.hit && g_cfg.wire != 2) || (g_cfg.guest && !g_matchGuest)) {
         g_origScoreFn(victim, dmg, attacker, weaponId, indirect);                  /* (no RVNG match: the game's own) */
         return;
     }
@@ -2635,7 +2640,12 @@ static int MatchArm(void)
     if (!g_matchOn) g_cfgIdle = g_cfg;
     g_cfg.d2 = 1; g_cfg.w1 = 1; g_cfg.d6 = 1; g_cfg.opponent = 1; g_cfg.loopback = 1; g_cfg.wire = g_cfg.rehearse ? 1 : 2;
     g_cfg.linkPlayer = pl; g_cfg.guest = pl == 2;
-    g_cfg.hit = 0; g_cfg.lbRole3 = 0; g_cfg.linkloss = 0; g_cfg.faction = 0;
+    /* (0.5.5) this PC's plane is role 3, as it is online: the game itself then fills and sends its Physics (with the
+     * pilot's input nested in it), AirCurrentStates, weapon fire, flares, locks and the rest, and lets its hits count on
+     * the copy (CanBeDamagedBy wants a role-3 attacker; DEATHMATCH_NATIVE 6.4, 9.5: proven on one PC in dm_l3/dm_h/dm_g).
+     * Until 0.5.4 a real match reset it to 0 with the test-only switches: the first two-PC matches (2026-11-28) sent
+     * nothing but Physics refreshed by RVNG, so neither pilot saw the other shoot, animate or take damage. */
+    g_cfg.hit = 0; g_cfg.lbRole3 = 1; g_cfg.linkloss = 0; g_cfg.faction = 0;
     g_matchEndAt = 0;
     g_matchOn = 1;
     Log(L"match: armed for an RVNG match (this PC player %d, the %s, wire %d): the match hooks act until the travel back", pl,

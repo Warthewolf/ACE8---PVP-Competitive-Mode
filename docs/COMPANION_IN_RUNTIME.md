@@ -93,9 +93,15 @@ Fixed on the way:
   left, the link lost), a new game session leaves a match an earlier one left open, and the server closes a match at
   once when both pilots have left (`POST /api/matches/:id/leave`, `server/test/leave.test.js`).
 
-Not working yet: **weapons and the opponent's animations**. Only `FLiveMessagePhysics` crosses: in RVNG's offline
-deathmatch neither game sends weapon fire, damage or the plane's state (control surfaces, afterburner) through Send at
-all (the match-end class table), so each pilot sees the other fly but never shoot or animate.
+Weapons and animations: through 0.5.4 only `FLiveMessagePhysics` crossed, refreshed by RVNG, because a real match
+reset the local plane's role to 1 along with the test-only switches (`MatchArm`). **0.5.5** keeps it at role 3, as
+online (`DEATHMATCH_NATIVE.md` 6.4, 9.5): the game itself sends its Physics (with the pilot's input nested), locks,
+weapon fire, hits and Damage, and its hits count on the copy; the host's ScoreUpdate goes to the guest in a real match
+too. One PC (`dm_p`): missiles fired, hits, Damage, VICTORY 3202-0, RVNG's Physics refreshes 0. Two PCs (23:50): missiles
+and guns both ways, the host applied the guest's hits (DamageClient), the host shot the guest down 4 times. Still wrong:
+the guest's copy of the host froze at the guest's first death (cause open), and `matchstats.h` counts a received death
+on the host as both pilots' (the match-end class counts include received messages), so the two logs disagree and the
+server disputes the match.
 
 ## Not done yet
 
