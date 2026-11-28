@@ -875,6 +875,12 @@ static FString g_oppUser = { kOppUserText, 12, 12 };   /* the opponent's user id
 static wchar_t g_oppNameText[OPP_NAME_MAX];
 static FString g_oppName = { kOppUserText, 12, 12 };
 static wchar_t g_oppShown[OPP_NAME_MAX];                /* read back from the game's selector after the fill */
+/* (0.5.6) this pilot's RVNG name (RVNG_MyName): offline the game's own user (UDM+UDM_USER) has no name, and this PC's
+ * scoreboard row was blank (DEATHMATCH_NATIVE 9.12; writing slot 0's selector and member name did not change it). For
+ * the match the user's name is set to it when empty, and emptied again at the cleanup. */
+static wchar_t g_myNameText[OPP_NAME_MAX];
+static FString g_myName;
+static int g_myNameSet;                                  /* (the user's name was set by RVNG for this match) */
 
 /* UTF-8 (from Lua) -> UTF-16, at most cap-1 units, always terminated; returns the units written. Bad bytes become '?' */
 static int Utf8To16(const char* s, size_t n, wchar_t* out, int cap)
@@ -968,6 +974,14 @@ static void FillOpponent(void)
         Log(L"test 3: not ready (NM %p, MRMM %p, UDM %p, user %p, or a signature missing): no opponent", nm, mrmm, udm, me);
         return;
     }
+    {   /* (0.5.6) this pilot's name into the game's own user, when it has none (offline) */
+        const FString* un = (const FString*)(me + 0x10);
+        if (g_myName.num > 1 && un->num <= 1 && Writable(me + 0x10, sizeof(FString))) {
+            g_fstrAssign((FString*)(me + 0x10), &g_myName);
+            g_myNameSet = 1;
+            Log(L"test 3: the game's own user had no name: \"%s\" for the match", g_myNameText);
+        }
+    }
     g_oppKind = R8(nm, 0x3a8);
     Log(L"test 3: NM+0x3a8 %d, NM+0x3c0 %d", (int32_t)g_oppKind, R32(nm, 0x3c0));
     LogRoomTables(L"before the fill");
@@ -1030,6 +1044,14 @@ static void CleanupOpponent(const wchar_t* why)
     uint8_t* mrmm = RP(g_gi, GI_MRMM);
     if (!nm || !mrmm) return;
     g_oppCleaned = 1;
+    if (g_myNameSet) {                                    /* (0.5.6) the user's name empty again, as the game had it */
+        uint8_t* me = RP(RP(g_gi, GI_UDM), UDM_USER);
+        static wchar_t empty[1];
+        FString none = { empty, 1, 1 };
+        if (me && Writable(me + 0x10, sizeof(FString))) g_fstrAssign((FString*)(me + 0x10), &none);
+        g_myNameSet = 0;
+        Log(L"test 3: the game's own user's name emptied again (%d)", me ? R32(me, 0x18) : -1);
+    }
     if (g_terminateSel) g_terminateSel(mrmm);
     if (g_nmReset) g_nmReset(nm, g_oppKind);
     Log(L"test 3: room tables emptied (%s; TerminateAircraftSelector %s, ResetMatchedInfo(%d) %s)", why,
@@ -3229,6 +3251,18 @@ static int L_OppName(void* lua)
     U.luaSetInteger(lua, 1);
     return 1;
 }
+/* RVNG_MyName(name): this pilot's RVNG name, for the game's own user when it has none (the scoreboard; 0.5.6) */
+static int L_MyName(void* lua)
+{
+    char b[4 * OPP_NAME_MAX];
+    int stop = 0;
+    int n = ArgNextStr(lua, b, sizeof(b), &stop);
+    int k = n > 0 ? Utf8To16(b, (size_t)n, g_myNameText, OPP_NAME_MAX) : 0;
+    if (k > 0) { g_myName.data = g_myNameText; g_myName.num = k + 1; g_myName.max = k + 1; }
+    else g_myName.num = 0;
+    U.luaSetInteger(lua, k > 0);
+    return 1;
+}
 static int L_OppShown(void* lua)
 {
     char b[4 * OPP_NAME_MAX]; size_t k = 0;
@@ -3726,7 +3760,7 @@ static void RegisterLua(void* lua)
         { "RVNG_LinkReady", L_LinkReady }, { "RVNG_LinkLaunch", L_LinkLaunch }, { "RVNG_ReadyInfo", L_ReadyInfo },
         { "RVNG_MenuText", L_MenuText }, { "RVNG_ResultInfo", L_ResultInfo }, { "RVNG_MenuPage", L_MenuPage },
         { "RVNG_MenuPress", L_MenuPress }, { "RVNG_MenuRow", L_MenuRow }, { "RVNG_MenuSelect", L_MenuSelect },
-        { "RVNG_OppName", L_OppName }, { "RVNG_OppShown", L_OppShown }, { "RVNG_MatchInfo", L_MatchInfo }, { "RVNG_MenuBack", L_MenuBack },
+        { "RVNG_OppName", L_OppName }, { "RVNG_MyName", L_MyName }, { "RVNG_OppShown", L_OppShown }, { "RVNG_MatchInfo", L_MatchInfo }, { "RVNG_MenuBack", L_MenuBack },
         /* the hangar test (hangar.h; each refuses without hangar=1) */
         { "RVNG_HangarGo", L_HangarGo }, { "RVNG_HangarEnd", L_HangarEnd }, { "RVNG_HangarShow", L_HangarShow },
         { "RVNG_PageNow", L_PageNow }, { "RVNG_PageName", L_PageName }, { "RVNG_PagePress", L_PagePress },

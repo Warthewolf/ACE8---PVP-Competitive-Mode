@@ -253,6 +253,8 @@ local function onLink(match)
       L.started = true
       -- (the opponent's name in the match itself: the copy's name, from the server's match like the lobby's)
       if type(rawget(_G, "RVNG_OppName")) == "function" then RVNG_OppName(oppName or "") end
+      -- (0.5.6) and this pilot's own, for its scoreboard row (blank offline before)
+      if type(rawget(_G, "RVNG_MyName")) == "function" then RVNG_MyName(myName or "") end
       Ready.begin(oppName, myName)                                -- (the ready-up screen: rvng_ready.lua)
       Hangar.start()                                              -- (both PCs into the hangar: rvng_hangar.lua)
       print(string.format("[ProjectRVNG] link to the opponent started as player %d\n", player))

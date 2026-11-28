@@ -1033,6 +1033,7 @@ The server tests for this are `server/test/link.test.js`.
   - `RVNG_OppShown()` reads the name back from the game's selector. UTF-8 from Lua becomes UTF-16 (surrogate pairs; bad bytes become `?`; at most 31 characters).
   - In game: `dm_r` and `dm_k` (32/32) show "the stand-in" on the target box (above "F/A-18F") and on the scoreboard.
   - **Not solved: this PC's own name.** Its own scoreboard row is blank offline (the "---" is a separate field on both rows). Writing slot 0's selector and member name did not change it, so the scoreboard reads the local pilot's name elsewhere; that change was taken out.
+  - **Solved (2026-11-29, runtime 0.5.6):** the scoreboard reads the game's own user's name, `UDM+0xfd0 -> +0x10` (FString), which is empty offline. `RVNG_MyName(name)` (main.lua: this pilot's RVNG name from the server's match) is written there by FillOpponent when it is empty, and emptied again at the cleanup. In game (`dm_p`, 02:44): "Test Pilot" on this PC's row at time-up; the name emptied after the match; 47/47.
 - **Still open for the opponent: the airset** (layout found 19:40, `dm_s` 22/22 with a read-only dump):
   - **Today:** each PC sees the other flying its own loadout. The game's FillSel fills the opponent's selector from this PC's data, and FillOpponent copies this PC's weapons (UDM+0xdd8) and parts (UDM+0xde8).
   - **The selector** (an MRMM entry +0x10):
