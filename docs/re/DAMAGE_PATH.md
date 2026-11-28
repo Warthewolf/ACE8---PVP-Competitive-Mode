@@ -160,6 +160,41 @@ InfoDtor(i);                                /* 0x147053630: the callee owns the 
 - Whether ElectronicMeasureEffect damage bypasses TakeDamage.
 - Whether DeathToEndure is on the cloned airset. Test 7's lethal hit killed it, so probably not on the test airset.
 
+## C. Two PCs: the receiver applies the damage, not the outcome (runtime 0.5.6, test 7d)
+
+**Seen on two PCs (2026-11-28, 23:1x, runtime 0.5.5):** the guest's copy of the host died from a hit that the host
+survived. It stayed dead and frozen, and was invisible for the rest of the match: only the host's own PC sends its
+Respawn, and the host never died.
+
+**Why.** A Damage result carries the damage (+0x2c, i32) and the Killed flag (+0x31). It does not carry the health
+left: SendDamage 0x1474a9360 never writes +0x34. The receiving game applies that damage to its own plane, shield first
+(ApplyDamageResult). The copy doesn't have the peer's parts, shield or defence, so the same number can empty it.
+
+**The fix (DamageArrived, DamageAgree; in WireIn for every POL_DAMAGE message from the other PC):** compare the plane's
+health + shield (/10) with the result:
+- Killed = 0 and the damage would empty the plane: the damage becomes health + shield − 1, so the plane keeps 1.
+- Killed = 1 and the damage would not empty it: the damage becomes health + shield + 1.
+
+So the life and death of each plane is the one its owner (or the host, as referee) decided. The health bars can still
+differ between the two PCs.
+
+**Test 7d (hit=1, after the death relay; dm_h and dm_g).** The pattern is a real Damage result this PC sent (OnSend's
+first POL_DAMAGE, LbEncode). It is re-keyed to the copy (2/Peer()), its damage and Killed are set, and it goes in
+through the router as the peer's, as WireIn hands it over:
+
+| Injected | The copy (in game, 2026-11-29 01:20 / 01:27) |
+|---|---|
+| Control (as 0.5.5): 163 damage, Killed 0, copy at 113 | emptied: health 0 (the cause, reproduced) |
+| Through DamageArrived: the same | damage 112, the copy at 1 (health 10, x10) |
+| Through DamageArrived: 1 damage, Killed 1 | damage 2, the copy dead; then respawned (RespawnCopyHere) |
+
+Notes:
+- The copy's +0x3c2e stays 1 after the earlier death relay, through its respawns. It is not a "dead now" flag; judge by
+  health.
+- On the host (dm_h) every injected result also scored for the pattern's attacker (the local plane). This is one-PC
+  only: on two PCs the host receives Damage results only for the guest's own plane, and the guest's score function is
+  off (D4).
+
 ## Signatures (all unique in the file; fallbacks in `build/re_scratch/damage/sigs.txt`)
 
 | Name | VA | Bytes |

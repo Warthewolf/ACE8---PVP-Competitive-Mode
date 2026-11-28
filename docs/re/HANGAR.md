@@ -243,3 +243,23 @@ synced launch → the match with the opponent's copy in the opponent's plane. Le
 - The opponent's emblems and special weapons on the display (the LOADOUT carries them; not applied to the spot yet), and the
   special-weapon icons' colours in the FLIGHT row (still the wingman's).
 - In the match: this PC's own scoreboard name is still blank offline (9.12).
+
+## 4. Two PCs and 0.5.4-0.5.6 (2026-11-28/29)
+- **The first two-PC hangars (2026-11-28 22:xx):** both walks and LOADOUTs crossed. On the real PC the walk took 22 s from
+  the match found to STANDBY: the hangar map 6 s, then the game's own page loads (Top 3 s, the aircraft and weapons pages
+  1-2 s each, squad to STANDBY 4.7 s). RVNG's per-frame work in the walk is one active-page lookup.
+- **The UE4SS crashes (0.5.4):** Lua kept STANDBY's widgets across the game's redraws (a plane change on the wingman's
+  spot rebuilds the FLIGHT panel on the same page). Since 0.5.4 every handle is dropped after a redraw RVNG makes and found
+  again once the page has settled (15 frames, 60 after a show); `LiveHangarManager` is searched only on a settled STANDBY.
+- **The FLIGHT names (0.5.6):** off from 0.5.4 to 0.5.6, now back on. `hangar_p swap=1`: the one-PC stand-in changes
+  planes every 6 s for a minute on STANDBY (`RVNG_StandIn`). 11 changes and 12 redraws of the spot, with the READY UP row
+  and both names written through all of them: 31/31. `full=1` with the names on: 35/35.
+- **The copy's weapons and parts (0.5.6):** the match's selector for slot 1 takes them from the opponent's LOADOUT
+  (`OppLoadoutToSel`). Before, FillOpponent copied this PC's own. The one-PC stand-in's LOADOUT carries this pilot's own,
+  so the path runs in the self-test: the selector has 12 weapons, as sent.
+- **The one-PC pair and stalls:** wire 1's two links tick on the game thread, so a page load that stalls the game more
+  than 6 s loses the pair (one `hangar_p` run of 2026-11-29 00:55, the weapons page 11 s). The real link (wire 2) pings
+  from its own thread every 5 ms and doesn't see game stalls.
+- **Still open:** the hangar's "lag" (the user, 2026-11-28: "that first hangar bit is so laggy"). It isn't known yet
+  whether that means the 22 s walk or frame stutter. A direct STANDBY open would skip the pages that set member 0 and the
+  weapons array, so it is untried.
