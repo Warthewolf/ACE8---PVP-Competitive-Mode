@@ -169,8 +169,10 @@ local STOCK = { ready = "SELECT WINGMEN AIRCRAFT", sortie = "SORTIE", wingman = 
 -- are not written for now. The game rebuilds that panel on the same STANDBY page when the wingman's spot is redrawn,
 -- and RVNG kept writing to (and reading) the rows it had found: the host's game crashed in UE4SS a few seconds after
 -- the opponent's new plane was shown (2026-11-28 23:07, the third of the night's crashes, all in UE4SS on widgets the
--- game had freed). To come back once the panel can be written safely (from the DLL, or found again each time).
-local FLIGHT_NAMES = false
+-- game had freed). (0.5.6) On again: since 0.5.4 every STANDBY handle is dropped after each redraw RVNG makes and found
+-- again once the page has settled, so the panel's rows are never kept across one (the hangar_p swap=1 run: the stand-in
+-- changing planes every 6 s for a minute on STANDBY).
+local FLIGHT_NAMES = true
 local function onPage(o, page)
   local cur = o
   for _ = 1, 8 do                                  -- text block -> widget tree -> (row widget -> its tree ->) the page

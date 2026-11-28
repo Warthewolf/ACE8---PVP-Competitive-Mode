@@ -1143,6 +1143,31 @@ elseif suite == "hangar_p" then
       string.format("mine %s, theirs %s", tostring(Hangar.myNames), tostring(Hangar.peerNames)))
     return "next"
   end)
+  if tostring(C.swap or 0) == "1" then
+    -- (job.py --conf swap=1, 0.5.6) the stand-in changes planes every 6 s for a minute while this pilot sits on STANDBY:
+    -- each change redraws the wingman's spot, and the redraw rebuilds STANDBY's FLIGHT panel on the same page (the host's
+    -- crash of 2026-11-28 23:07 came seconds after one). The lobby's texts and the FLIGHT names must survive every one.
+    local planes = { { 21010, 21002001 }, { 18010, -1 }, { 10034010, 34002001 }, { 24010, -1 } }
+    local swaps, rowsOk, lastSwapAt, sets0 = 0, 0, -10, RVNG_HgInfo(5)
+    step("the stand-in swaps planes on STANDBY", 80, function(e)
+      if e - lastSwapAt >= 6 and e < 66 then
+        local p = planes[(swaps % #planes) + 1]
+        if RVNG_StandIn(p[1], p[2]) == 1 then swaps = swaps + 1; lastSwapAt = e end
+      end
+      local s = Hangar.shown or {}
+      if s.ready and s.ready:find("READY UP", 1, true) then rowsOk = rowsOk + 1 end
+      if e < 76 then return nil end
+      check(swaps >= 10, "the stand-in changed planes on STANDBY, again and again", swaps .. " changes")
+      check(rowsOk >= 60, "STANDBY's READY UP row written through every redraw (the lobby's texts found again each time)",
+        rowsOk .. " of the minute's seconds")
+      check(RVNG_HgInfo(5) - sets0 >= swaps - 1, "each new plane on the wingman's spot (ApplyGroupDisplay's sets of it)",
+        string.format("%d sets for %d changes; the spot holds %d", RVNG_HgInfo(5) - sets0, swaps, RVNG_HgInfo(10)))
+      check(s.opp == "the stand-in" and s.me == "Test Pilot", "the FLIGHT panel's names still RVNG's after the redraws",
+        string.format("%s / %s", tostring(s.me), tostring(s.opp)))
+      shot("standby_after_swaps")
+      return "next"
+    end)
+  end
   local sortieRow, readyRow
   step("SORTIE refused before both are ready", 10, function(e)
     local a = standbyPage()

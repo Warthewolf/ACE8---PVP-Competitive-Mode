@@ -76,8 +76,8 @@ local function frame(n) for _ = 1, n or 1 do Hangar.frames = Hangar.frames + 1; 
 local A = newPage(0xA000, 1); alive[#alive + 1] = A
 active = A.addr
 frame(20)
-check(A.ready.text == "READY UP (0/2)" and A.sortie.text == "SORTIE (LOCKED 0/2)" and A.opp.text == "BAXTER",
-  "STANDBY shows the lobby (0.5.4: the FLIGHT panel left as the game has it): " .. A.ready.text .. " / " .. A.sortie.text .. " / " .. A.opp.text)
+check(A.ready.text == "READY UP (0/2)" and A.sortie.text == "SORTIE (LOCKED 0/2)" and A.opp.text == "Talos_1",
+  "STANDBY shows the lobby, the opponent's name on the wingman's row (0.5.6: the FLIGHT names on again): " .. A.ready.text .. " / " .. A.sortie.text .. " / " .. A.opp.text)
 check(touchesOff == 0, "nothing touched off its page")
 
 -- 2. SELECT AIRCRAFT: the aircraft page is active; STANDBY is destroyed (its blocks still listed until the game frees them)

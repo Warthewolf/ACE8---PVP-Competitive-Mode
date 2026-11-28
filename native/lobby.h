@@ -154,6 +154,23 @@ static void OppLoadoutToSel(uint8_t* sel)
     *(int32_t*)(sel + 0xa8) = sk;
     g_oppSelPlane = pl;
     Log(L"test 3: the opponent's own plane in slot 1's selector: aircraft %d, skin %d (sent %d / %d)", pl, sk, lo->aircraft, lo->skin);
+    /* (0.5.6) and its own weapons and parts (TArray<int32> like the UDM's: FillOpponent first copied this PC's own into
+     * the slot, so the copy flew the opponent's plane with this pilot's weapons and parts: its hits and armour differed
+     * from the real plane's, and the opponent's fire named weapons the copy didn't have, 2026-11-28) */
+    struct { const int32_t* data; int32_t num, max; } arr;
+    int w = 0, p = 0;
+    if (g_tarrCopy && lo->nWeapons > 0 && lo->nWeapons <= LINK_LO_WEAPONS && Writable(sel + 0x88, 16)) {
+        arr.data = lo->weapons; arr.num = arr.max = lo->nWeapons;
+        g_tarrCopy(sel + 0x88, &arr); w = R32(sel, 0x90);
+    }
+    if (g_tarrCopy && lo->nParts > 0 && lo->nParts <= LINK_LO_PARTS && Writable(sel + 0x98, 16)) {
+        arr.data = lo->parts; arr.num = arr.max = lo->nParts;
+        g_tarrCopy(sel + 0x98, &arr); p = R32(sel, 0xa0);
+    }
+    uint8_t* sp = RP(sel, 0xc0); int32_t ns = R32(sel, 0xc8);
+    Log(L"test 3: the opponent's weapons %d and parts %d in its selector (sent %d / %d); its specials array %d: %x %x (sent %d / %d)",
+        w, p, (int32_t)lo->nWeapons, (int32_t)lo->nParts, ns, sp && Readable(sp, 8) ? R32(sp, 0) : -1,
+        sp && Readable(sp, 8) ? R32(sp, 4) : -1, (int32_t)lo->sp1, (int32_t)lo->sp2);
 }
 
 /* the plane the wingman spot's display group holds now (what the hangar shows; -1 unknown) */

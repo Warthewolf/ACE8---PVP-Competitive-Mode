@@ -1406,7 +1406,8 @@ static void LbRegister(uint8_t* gm)
 }
 
 static Link g_lpA, g_lpB;                                         /* (the wire, below) */
-static int g_standInLoadout;                                      /* (wire 1: the stand-in's LOADOUT sent) */
+static int g_standInLoadout;
+static int32_t g_standInPlane = 10034010, g_standInSkin = 34002001;   /* (RVNG_StandIn: the self-test swaps it) */                                      /* (wire 1: the stand-in's LOADOUT sent) */
 /* a Physics message's TriggerTime (+8) against RVNG's own read of the game's synced clock */
 static void ClockSample(uint8_t* obj)
 {
@@ -1585,19 +1586,39 @@ static void WireEnsure(void)
     g_standInLoadout = 0;
     Log(L"wire 1: a pair of links made in this process (this PC player %d, the stand-in peer player %d)", Me(), Peer());
 }
+static LinkLoadout g_loLast;                                      /* (lobby.h: this pilot's last LOADOUT; its changes) */
+static int32_t g_loSent, g_loChanges;
 static void WireTickPair(void)
 {
     if (g_cfg.wire != 1 || !g_wireOn) return;
     g_lpB.localReady = g_lpA.localReady;                          /* (the stand-in peer readies with this PC) */
     LinkTick(&g_lpA); LinkTick(&g_lpB);
+    /* (0.5.6) sent again whenever this pilot's own loadout changes (the hangar fills its weapons after the pair is up),
+     * with those weapons and parts: the copy's selector then takes them from a LOADOUT, as on two PCs */
+    static int32_t standInFor = -1;
+    if (g_standInLoadout && g_loChanges != standInFor && g_loLast.nWeapons > 0) g_standInLoadout = 0;
     if (g_lpB.state == LS_UP && !g_standInLoadout) {             /* (the stand-in flies an F-14A, the DLC plane) */
         LinkLoadout lo;
         memset(&lo, 0, sizeof(lo));
-        lo.aircraft = 10034010; lo.skin = 34002001; lo.sp1 = 1; lo.sp2 = 2;
+        lo.aircraft = g_standInPlane; lo.skin = g_standInSkin; lo.sp1 = 1; lo.sp2 = 2;
         memcpy(lo.names, "F-14A|XMAA|LAGB", 16);
+        /* (0.5.6) with weapons and parts, as a real pilot's LOADOUT has: this PC's own (UDM), so the copy's selector takes
+         * them from the LOADOUT the way it does on two PCs (OppLoadoutToSel) */
+        uint8_t* udm = g_gi ? RP(g_gi, GI_UDM) : NULL;
+        if (udm && Readable(udm + 0xde8, 16)) {
+            uint8_t* w = RP(udm, 0xdd8); int32_t nw = R32(udm, 0xdd8 + 8);
+            uint8_t* pa = RP(udm, 0xde8); int32_t np = R32(udm, 0xde8 + 8);
+            if (w && nw > 0 && nw <= LINK_LO_WEAPONS && Readable(w, (size_t)nw * 4)) { memcpy(lo.weapons, w, (size_t)nw * 4); lo.nWeapons = (uint8_t)nw; }
+            if (pa && np > 0 && np <= LINK_LO_PARTS && Readable(pa, (size_t)np * 4)) { memcpy(lo.parts, pa, (size_t)np * 4); lo.nParts = (uint8_t)np; }
+        }
+        if (g_loLast.nWeapons > 0) {                              /* (this pilot's own from its last LOADOUT) */
+            memcpy(lo.weapons, g_loLast.weapons, sizeof(lo.weapons)); lo.nWeapons = g_loLast.nWeapons;
+            memcpy(lo.parts, g_loLast.parts, sizeof(lo.parts)); lo.nParts = g_loLast.nParts;
+        }
         if (LinkSend(&g_lpB, LK_LOADOUT, &lo, sizeof(lo), 1)) {
-            g_standInLoadout = 1;
-            Log(L"wire 1: the stand-in peer's loadout sent (aircraft %d, skin %d)", lo.aircraft, lo.skin);
+            g_standInLoadout = 1; standInFor = g_loChanges;
+            Log(L"wire 1: the stand-in peer's loadout sent (aircraft %d, skin %d, %d weapons, %d parts)", lo.aircraft, lo.skin,
+                (int32_t)lo.nWeapons, (int32_t)lo.nParts);
         }
     }
 }
@@ -3392,6 +3413,18 @@ static int L_WireCut(void* lua)
     U.luaSetInteger(lua, ok);
     return 1;
 }
+/* RVNG_StandIn(aircraft, skin) -> 1: the one-PC stand-in opponent flies that plane now and sends its LOADOUT again (a test
+ * only, wire 1: the self-test swaps it on STANDBY so the wingman's spot is redrawn again and again, 0.5.6) */
+static int L_StandIn(void* lua)
+{
+    double p = 0, s = -1; int stop = 0;
+    ArgNextNum(lua, &p, &stop);
+    ArgNextNum(lua, &s, &stop);
+    int ok = g_cfg.wire == 1 && g_wireOn && p > 0;
+    if (ok) { g_standInPlane = (int32_t)p; g_standInSkin = (int32_t)s; g_standInLoadout = 0; }
+    U.luaSetInteger(lua, ok);
+    return 1;
+}
 /* RVNG_LinkReady(0/1): this PC's ready flag (the ready-up screen) */
 static int L_LinkReady(void* lua)
 {
@@ -3583,7 +3616,7 @@ static void RegisterLua(void* lua)
         /* RVNG's lobby in the hangar (lobby.h) */
         { "RVNG_HgInfo", L_HgInfo }, { "RVNG_HgSortie", L_HgSortie }, { "RVNG_HgOpp", L_HgOpp }, { "RVNG_HgLeave", L_HgLeave },
         { "RVNG_LoSend", L_LoSend }, { "RVNG_LoPeer", L_LoPeer }, { "RVNG_LoNames", L_LoNames }, { "RVNG_LoPeerName", L_LoPeerNames },
-        { "RVNG_WireCut", L_WireCut }, { "RVNG_MatchStat", L_MatchStat }, { "RVNG_MatchEvent", L_MatchEvent },
+        { "RVNG_WireCut", L_WireCut }, { "RVNG_StandIn", L_StandIn }, { "RVNG_MatchStat", L_MatchStat }, { "RVNG_MatchEvent", L_MatchEvent },
     };
     if (!ResolveUE4SS()) { Log(L"Lua bridge: UE4SS exports missing; no RVNG_* functions"); return; }
     for (size_t i = 0; i < sizeof(kFns) / sizeof(kFns[0]); ++i) {
