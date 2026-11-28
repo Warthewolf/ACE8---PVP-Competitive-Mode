@@ -2,8 +2,8 @@
  * it to work the same way as survival"; main.lua writes them into bridge/result.json for the server).
  *
  * Deaths are counted from the death messages each PC already handles, so both PCs count the same events:
- *   this pilot's deaths  = FLiveMessageDestroyedLocation sent by this PC's own plane (captured at Send, D1), about 6 s
- *                          after each death;
+ *   this pilot's deaths  = FLiveMessageDestroyedLocation sent by this PC's own plane (captured at Send, D1: the ones
+ *                          with this PC's own key, the ones D1 relays; 0.5.6), about 6 s after each death;
  *   the opponent's       = DestroyedLocation from the opponent routed into this game (the link's DATA, WireIn; on one
  *                          PC the mirror of this plane's own, LbMirrorOne).
  * (Not the planes' own state: the copy's health doesn't drop when the relay marks it destroyed, and its death flag
@@ -27,7 +27,9 @@ static void MatchStatsReset(void)
 static void MatchStatsTick(void)
 {
     if (!g_s14At || g_msOn == 2) return;
-    int32_t now[2] = { SentCount(L"FLiveMessageDestroyedLocation"), LoopedCount(L"FLiveMessageDestroyedLocation") };
+    /* (0.5.6) by key: this plane's own (relayed) and the opponent's (injected); a received one never counts as this pilot's
+     * (until 0.5.5 every received message also counted as sent: the host counted the guest's deaths twice, 2026-11-28) */
+    int32_t now[2] = { RelayCount(L"FLiveMessageDestroyedLocation"), LoopedCount(L"FLiveMessageDestroyedLocation") };
     if (!g_msOn) {                                    /* (GamePlaying began: this match's counts start here) */
         g_msOn = 1;
         g_msBase[0] = now[0]; g_msBase[1] = now[1];

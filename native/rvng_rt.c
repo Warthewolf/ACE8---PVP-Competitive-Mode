@@ -20,8 +20,8 @@
 #include "win32_min.h"
 #include "sigs.h"
 
-#define RT_VERSION    L"0.5.5"
-#define RT_VERSION_A  "0.5.5"
+#define RT_VERSION    L"0.5.6"
+#define RT_VERSION_A  "0.5.6"
 #define MOD_NAME      L"ProjectRVNG"
 #define PATH_CAP      1024
 #define EXPORT        __declspec(dllexport)
@@ -1164,21 +1164,24 @@ static DWORD   g_gameThread;
 static struct { uint32_t n; uint8_t b[LB_MAX]; } g_lbRing[LB_RING];
 static int32_t g_lbHead, g_lbCount;
 #define LB_CLS 24
-static struct { uint32_t id; int32_t n, relay, looped; int pol; int loop; wchar_t name[40]; } g_lbCls[LB_CLS];
+/* n: sent by this game (Send); got: received from the peer (wire 2, WireIn), looped: of those, injected (RecvAllowed or the
+ * mirror); relay: sent ones D1 lets out (this PC's own key). (0.5.6) A received message used to count as sent too, so on
+ * the host a death received from the guest counted as both pilots' (2026-11-28: both logs disagreed, a dispute). */
+static struct { uint32_t id; int32_t n, relay, looped, got; int pol; int loop; wchar_t name[40]; } g_lbCls[LB_CLS];
 static int32_t g_lbNCls;
 #define GI_STRIX_MGR 0x910
 #define KEY_PLANE(n) (0x0200000000000000ull | (uint32_t)(n))
 
 /* the class of a message (its metaclass: id at +0x48, name an MSVC std::string at +8), counted by id; returns its slot */
-static int32_t CountClass(uint8_t* obj)
+static int32_t CountClass(uint8_t* obj, int sent)
 {
     uint8_t* mc = (uint8_t*)((Obj1Fn)(*(void***)obj)[0])(obj);
     if (!mc || !Readable(mc, 0x50)) return -1;
     uint32_t id = (uint32_t)R32(mc, 0x48);
-    for (int32_t i = 0; i < g_lbNCls; ++i) if (g_lbCls[i].id == id) { ++g_lbCls[i].n; return i; }
+    for (int32_t i = 0; i < g_lbNCls; ++i) if (g_lbCls[i].id == id) { if (sent) ++g_lbCls[i].n; else ++g_lbCls[i].got; return i; }
     if (g_lbNCls == LB_CLS) return -1;
     int32_t i = g_lbNCls++;
-    g_lbCls[i].id = id; g_lbCls[i].n = 1;
+    g_lbCls[i].id = id; g_lbCls[i].n = sent ? 1 : 0; g_lbCls[i].got = sent ? 0 : 1;
     uint64_t len = R64(mc, 0x18), cap = R64(mc, 0x20);
     const char* t = cap > 15 ? (const char*)RP(mc, 8) : (const char*)(mc + 8);
     size_t k = 0, from = 0;                                         /* (the name's end: "...message.<Class>") */
@@ -1214,6 +1217,12 @@ static void LogMessage(uint8_t* obj, int32_t cls, void* caller)
 static int32_t SentCount(const wchar_t* name)
 {
     for (int32_t i = 0; i < g_lbNCls; ++i) if (WEq(g_lbCls[i].name, name)) return g_lbCls[i].n;
+    return 0;
+}
+/* (0.5.6) sent by this game with this PC's own key (what D1 lets out): this plane's own events only */
+static int32_t RelayCount(const wchar_t* name)
+{
+    for (int32_t i = 0; i < g_lbNCls; ++i) if (WEq(g_lbCls[i].name, name)) return g_lbCls[i].relay;
     return 0;
 }
 static int32_t LoopedCount(const wchar_t* name)
@@ -1423,7 +1432,7 @@ static uintptr_t OnSend(uintptr_t a, uintptr_t spp, uintptr_t c, uintptr_t d, ui
     if (g_gameThread && GetCurrentThreadId() != g_gameThread) {
         __sync_add_and_fetch(&g_lbOffThread, 1);
     } else {
-        int32_t cls = CountClass(obj);
+        int32_t cls = CountClass(obj, 1);
         LogMessage(obj, cls, __builtin_return_address(0));
         /* D1's decision for this PC as the host (player 1): counted, so every class the game sends is checked against
          * the filter in game; the loopback below still mirrors Physics only */
@@ -1608,6 +1617,7 @@ static void WireOut(Link* L, uint8_t* obj, int phys)
     }
 }
 
+static void DamageArrived(uint8_t* msg);                 /* (0.5.6, below with the plane offsets) */
 /* wire 2: one message from the peer to the router, as the peer's own (game thread, after the pump) */
 static void WireIn(uint8_t* sm, const uint8_t* b, int n)
 {
@@ -1616,11 +1626,12 @@ static void WireIn(uint8_t* sm, const uint8_t* b, int n)
     __sync_add_and_fetch(&g_wireGot, 1);
     if (!LbDecode(b, (uint32_t)n, sp)) { __sync_add_and_fetch(&g_lbDecFail, 1); SpRelease((uint8_t*)sp[1]); return; }
     uint8_t* obj = (uint8_t*)sp[0];
-    int32_t cls = CountClass(obj);
+    int32_t cls = CountClass(obj, 0);
     if (cls < 0 || !RecvAllowed(g_lbCls[cls].pol, R8(obj, 0x10), (uint32_t)R32(obj, 0x14), Me())) {
         __sync_add_and_fetch(&g_wireDropped, 1); SpRelease((uint8_t*)sp[1]); return;
     }
     ++g_lbCls[cls].looped;
+    if (g_lbCls[cls].pol == POL_DAMAGE) DamageArrived(obj);
     *(int32_t*)(uid + 8) = Peer();
     uintptr_t sender[2] = { (uintptr_t)uid, 0 };
     g_router(sm, sender, sp);
@@ -1703,6 +1714,48 @@ static volatile int32_t g_hitR1 = -1, g_hitR2 = -1, g_hitHp0 = -1, g_hitHp1 = -1
 #define PLANE_HP     0xda8      /* i32 health x10 */
 #define PLANE_SHIELD 0x1400     /* i32 shield x10 */
 #define PLANE_MAXHP  0x3b4      /* float */
+
+/* (0.5.6) A Damage result from the other PC: life and death as the PC that applied it decided (its Killed flag +0x31).
+ * The result carries the damage (+0x2c, whole health points) and Killed, never the health left (SendDamage 0x1474a9360
+ * doesn't write +0x34), and the receiving game applies the damage to its own plane: shield first, then health. The two
+ * planes differ (the copy is the peer's aircraft and paint only: none of its parts, shield or defence), so the same damage
+ * can kill one and not the other. 2026-11-28: the guest's copy of the host died from the host's result of a hit the host
+ * survived, and stayed dead and frozen: a copy comes back only with its owner's Respawn. So: not killed there, the damage
+ * leaves this plane at least 1 health; killed there, it takes all of it. 1 when the damage was changed. */
+#define DMG_OFF 0x2c
+#define DMG_KILLED 0x31
+static int DamageAgree(uint8_t* msg, uint8_t* plane)
+{
+    if (!msg || !plane) return 0;
+    int32_t have = R32(plane, PLANE_HP) / 10 + R32(plane, PLANE_SHIELD) / 10;   /* (x10 in the plane, whole points in the message) */
+    int32_t dmg = R32(msg, DMG_OFF);
+    int killed = R8(msg, DMG_KILLED) != 0;
+    int32_t want = dmg;
+    if (killed && dmg <= have) want = have + 1;                 /* (the owner's plane died: so does this one) */
+    else if (!killed && dmg >= have) want = have > 1 ? have - 1 : 0;   /* (it lived: so does this one) */
+    if (want == dmg) return 0;
+    W32(msg, DMG_OFF, want);
+    return 1;
+}
+static volatile int32_t g_dmgIn, g_dmgAgreed;
+static void DamageArrived(uint8_t* msg)
+{
+    uint32_t id = (uint32_t)R32(msg, 0x14);
+    uint8_t* plane = R8(msg, 0x10) != 2 ? NULL : id == (uint32_t)Peer() ? g_lbCopy : id == (uint32_t)Me() ? g_lbLocal : NULL;
+    int32_t n = __sync_add_and_fetch(&g_dmgIn, 1);
+    if (!plane || !Readable(plane + PLANE_SHIELD, 4)) return;
+    int32_t hp = R32(plane, PLANE_HP), sh = R32(plane, PLANE_SHIELD), dmg = R32(msg, DMG_OFF);
+    int changed = DamageAgree(msg, plane);
+    if (changed) __sync_add_and_fetch(&g_dmgAgreed, 1);
+    if (changed)
+        Log(L"Damage in (%d): %s plane 2/%d, %d damage, killed %d; it has health %d shield %d (x10): damage set to %d, as the other PC decided",
+            n, plane == g_lbCopy ? L"the copy," : L"this PC's", (int32_t)id, dmg, (int32_t)R8(msg, DMG_KILLED), hp, sh,
+            R32(msg, DMG_OFF));
+    else if (n <= 30)
+        Log(L"Damage in (%d): %s plane 2/%d, %d damage, killed %d; it has health %d shield %d (x10)", n,
+            plane == g_lbCopy ? L"the copy," : L"this PC's", (int32_t)id, dmg, (int32_t)R8(msg, DMG_KILLED), hp, sh);
+}
+
 
 static int32_t ScoreX10(uint8_t* plane) { return g_totalScore ? (int32_t)(g_totalScore(plane) * 10.0f) : -1; }
 
@@ -2083,6 +2136,20 @@ static uintptr_t OnPump(uintptr_t sm, uintptr_t b, uintptr_t c, uintptr_t d, uin
     return r;
 }
 
+/* (0.5.6) a plane's state for the log: its health, death flags, the location check's skip flag, role and network object
+ * (2026-11-28: on the guest the host's copy froze at the guest's first death and never moved again; nothing in the log
+ * said whether its messages still arrived or what state the copy was in) */
+static volatile int32_t g_cheatOff;                     /* (D8's count, defined with it below) */
+static void LogPlaneState(const wchar_t* who, uint8_t* p, uint8_t* n0)
+{
+    if (!p || !Readable(p + 0x3c28, 8) || !Readable(p + 0xda8, 4)) return;
+    uint8_t* n = RP(p, 0xed0);
+    Log(L"plane %s: health %d shield %d (x10), death +0x3c2c %d +0x3c2e %d, +0x8b1 %d, role %d, N %p%s key %p", who,
+        R32(p, PLANE_HP), Readable(p + PLANE_SHIELD, 4) ? R32(p, PLANE_SHIELD) : -1, (int32_t)R8(p, 0x3c2c),
+        (int32_t)R8(p, 0x3c2e), (int32_t)R8(p, 0x8b1), (int32_t)R8(p, 0xed8), n, n == n0 ? L"" : L" (CHANGED)",
+        n && Readable(n + 0x28, 8) ? RP(n, 0x28) : NULL);
+}
+
 /* once a second (Watch): where the copy is against the mirror point */
 static void LbWatch(int full)
 {
@@ -2103,13 +2170,18 @@ static void LbWatch(int full)
     Log(L"test 4: local at (%d, %d, %d) m, copy at (%d, %d, %d) m: %d m apart (mirror %d m ahead), the copy %d m from its start",
         (int32_t)(a[0] / 100), (int32_t)(a[1] / 100), (int32_t)(a[2] / 100), (int32_t)(b[0] / 100), (int32_t)(b[1] / 100),
         (int32_t)(b[2] / 100), sep, g_cfg.lbOff / 100, g_lbMovedM);
+    if (g_cfg.wire)
+        Log(L"wire %d: from the other PC: received %d, routed %d, refused by the receive rule %d, decode failures %d; cheat reports %d",
+            g_cfg.wire, g_wireGot, g_wireRouted, g_wireDropped, g_lbDecFail, g_cheatOff);
+    LogPlaneState(L"local", g_lbLocal, g_lbLocalN);
+    LogPlaneState(L"copy", g_lbCopy, g_lbCopyN);
 }
 
 static void LbClasses(void)
 {
     for (int32_t i = 0; i < g_lbNCls; ++i)
-        Log(L"  sent class %x \"%s\": %d, D1 would relay %d (policy %d)", g_lbCls[i].id, g_lbCls[i].name, g_lbCls[i].n,
-            g_lbCls[i].relay, g_lbCls[i].pol);
+        Log(L"  class %x \"%s\": sent %d, D1 would relay %d; received %d, injected %d (policy %d)", g_lbCls[i].id,
+            g_lbCls[i].name, g_lbCls[i].n, g_lbCls[i].relay, g_lbCls[i].got, g_lbCls[i].looped, g_lbCls[i].pol);
 }
 
 /* Runs before the game enters state `to` (SetState writes GM+0x758 and then tail-jumps to that state's Enter;

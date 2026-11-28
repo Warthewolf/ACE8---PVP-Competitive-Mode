@@ -1307,6 +1307,33 @@ static void TestLuaArgs(void)
     U.luaStackSize = s0; U.luaIsNumber = n0; U.luaIsString = t0; U.luaGetNumber = g0; U.luaGetString = gs0;
 }
 
+/* (0.5.6) a Damage result from the other PC: life and death as it decided (DamageAgree); 2026-11-28 the guest's copy of
+ * the host died from a hit the host survived, and stayed dead */
+static void TestDamageAgree(void)
+{
+    static uint8_t plane[0x1500], msg[0x40];
+    W32(plane, PLANE_HP, 370); W32(plane, PLANE_SHIELD, 0);       /* (37 health, no shield) */
+    W32(msg, DMG_OFF, 20); msg[DMG_KILLED] = 0;
+    CHECK(!DamageAgree(msg, plane) && R32(msg, DMG_OFF) == 20, L"damage: not killed there, not lethal here: as sent");
+    W32(msg, DMG_OFF, 44); msg[DMG_KILLED] = 0;
+    CHECK(DamageAgree(msg, plane) && R32(msg, DMG_OFF) == 36, L"damage: not killed there but lethal here (the copy has no shield): leaves 1 health");
+    W32(msg, DMG_OFF, 37); msg[DMG_KILLED] = 0;
+    CHECK(DamageAgree(msg, plane) && R32(msg, DMG_OFF) == 36, L"damage: exactly the health left, not killed there: leaves 1");
+    W32(msg, DMG_OFF, 10); msg[DMG_KILLED] = 1;
+    CHECK(DamageAgree(msg, plane) && R32(msg, DMG_OFF) == 38, L"damage: killed there, would live here (a shield there it lacks here): all of it");
+    W32(msg, DMG_OFF, 80); msg[DMG_KILLED] = 1;
+    CHECK(!DamageAgree(msg, plane) && R32(msg, DMG_OFF) == 80, L"damage: killed there and lethal here: as sent");
+    W32(plane, PLANE_HP, 250); W32(plane, PLANE_SHIELD, 200);     /* (25 health, 20 shield: 45 in all) */
+    W32(msg, DMG_OFF, 40); msg[DMG_KILLED] = 0;
+    CHECK(!DamageAgree(msg, plane), L"damage: the shield counts (40 of 45: lives)");
+    W32(msg, DMG_OFF, 45); msg[DMG_KILLED] = 0;
+    CHECK(DamageAgree(msg, plane) && R32(msg, DMG_OFF) == 44, L"damage: shield and health together decide (45 of 45, not killed there: 44)");
+    W32(plane, PLANE_HP, 10); W32(plane, PLANE_SHIELD, 0);
+    W32(msg, DMG_OFF, 5); msg[DMG_KILLED] = 0;
+    CHECK(DamageAgree(msg, plane) && R32(msg, DMG_OFF) == 0, L"damage: 1 health left, not killed there: no damage at all");
+    CHECK(!DamageAgree(NULL, plane) && !DamageAgree(msg, NULL), L"damage: no message or no plane: nothing done");
+}
+
 /* the opponent's shown name: UTF-8 from Lua to the FString the fill writes; the user id stays the key */
 /* the match's deaths for the leaderboard (matchstats.h): counted from the DestroyedLocation messages sent and received */
 static void TestMatchStats(void)
@@ -1315,7 +1342,7 @@ static void TestMatchStats(void)
     g_lbNCls = 1;
     memset(&g_lbCls[0], 0, sizeof(g_lbCls[0]));
     memcpy(g_lbCls[0].name, L"FLiveMessageDestroyedLocation", 30 * 2);
-    g_lbCls[0].n = 3; g_lbCls[0].looped = 2;                      /* (an earlier match's) */
+    g_lbCls[0].n = 3; g_lbCls[0].relay = 3; g_lbCls[0].looped = 2; /* (an earlier match's) */
     g_llFired = 0;
     MatchStatsReset();
     g_s14At = 0;
@@ -1324,10 +1351,13 @@ static void TestMatchStats(void)
     g_s14At = GetTickCount64() - 30000;
     MatchStatsTick();
     CHECK(g_msOn && g_msDeaths[0] == 0 && g_msDeaths[1] == 0, L"match stats: GamePlaying starts this match's counts at zero");
-    g_lbCls[0].n += 1; g_lbCls[0].looped += 2;
+    g_lbCls[0].n += 1; g_lbCls[0].relay += 1; g_lbCls[0].looped += 2;
+    g_lbCls[0].got += 2;                         /* (received: never this pilot's, 0.5.6) */
     MatchStatsTick();
     CHECK(g_msDeaths[0] == 1 && g_msDeaths[1] == 2 && g_msN == 3 && g_msWho[0] == 0 && g_msWho[1] == 1 && g_msT[0] >= 300,
           L"match stats: one death sent, two received: this pilot 1, the opponent 2, each with its time");
+    g_lbCls[0].n += 4; MatchStatsTick();        /* (sent but not with this PC's own key, e.g. the copy's: not relayed) */
+    CHECK(g_msDeaths[0] == 1, L"match stats: only this plane's own death messages (the relayed ones) count as this pilot's");
     int32_t m0 = g_msMatches;
     g_lbCls[0].looped += 1;
     MatchStatsEnd();
@@ -1437,6 +1467,7 @@ void TestMain(void)
     TestLuaArgs();
     TestOppName();
     TestMatchStats();
+    TestDamageAgree();
     T(L"rt_test: %d passed, %d failed", g_pass, g_fail);
     ExitProcess(g_fail ? 1u : 0u);
 }
