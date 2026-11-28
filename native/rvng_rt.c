@@ -954,10 +954,11 @@ static void LogRoomTables(const wchar_t* why)
         uint8_t* e = SetSlot(mrmm + 0x40, i, 0x20);
         uint8_t* sel = e ? RP(e, 0x10) : NULL;
         if (!sel) continue;
-        Log(L"  selector %p slot %d netId %d joined %d key \"%s\" name \"%s\": aircraft %d skin %d, weapons %d parts %d specials %d emblems %d, callsign \"%s\"",
+        uint8_t* sp = RP(sel, 0xc0); int spOk = sp && R32(sel, 0xc8) >= 2 && Readable(sp, 8);
+        Log(L"  selector %p slot %d netId %d joined %d key \"%s\" name \"%s\": aircraft %d skin %d, weapons %d parts %d specials %d [%d %d] emblems %d, callsign \"%s\"",
             sel, R32(sel, 0x30), R32(sel, 0x2c), (int32_t)R8(sel, 0x28), FStringText((const FString*)(sel + 0x38), a, 64),
             FStringText((const FString*)(sel + 0x48), b, 64), R32(sel, 0x78), R32(sel, 0xa8), R32(sel, 0x90), R32(sel, 0xa0),
-            R32(sel, 0xc8), R32(sel, 0xe8), FStringText((const FString*)(sel + 0xf0), a, 64));
+            R32(sel, 0xc8), spOk ? R32(sp, 0) : -1, spOk ? R32(sp, 4) : -1, R32(sel, 0xe8), FStringText((const FString*)(sel + 0xf0), a, 64));
     }
 }
 
@@ -1430,7 +1431,8 @@ static void LbRegister(uint8_t* gm)
 
 static Link g_lpA, g_lpB;                                         /* (the wire, below) */
 static int g_standInLoadout;
-static int32_t g_standInPlane = 10034010, g_standInSkin = 34002001;   /* (RVNG_StandIn: the self-test swaps it) */                                      /* (wire 1: the stand-in's LOADOUT sent) */
+static int32_t g_standInPlane = 10034010, g_standInSkin = 34002001;   /* (RVNG_StandIn: the self-test swaps it) */
+static int32_t g_standInSp1, g_standInSp2;     /* (0.5.6: its specials, 0 none; were 1 and 2, the gun's and missiles' ids) */                                      /* (wire 1: the stand-in's LOADOUT sent) */
 /* a Physics message's TriggerTime (+8) against RVNG's own read of the game's synced clock */
 static void ClockSample(uint8_t* obj)
 {
@@ -1650,7 +1652,7 @@ static void WireTickPair(void)
     if (g_lpB.state == LS_UP && !g_standInLoadout) {             /* (the stand-in flies an F-14A, the DLC plane) */
         LinkLoadout lo;
         memset(&lo, 0, sizeof(lo));
-        lo.aircraft = g_standInPlane; lo.skin = g_standInSkin; lo.sp1 = 1; lo.sp2 = 2;
+        lo.aircraft = g_standInPlane; lo.skin = g_standInSkin; lo.sp1 = (uint8_t)g_standInSp1; lo.sp2 = (uint8_t)g_standInSp2;
         memcpy(lo.names, "F-14A|XMAA|LAGB", 16);
         /* (0.5.6) with weapons and parts, as a real pilot's LOADOUT has: this PC's own (UDM), so the copy's selector takes
          * them from the LOADOUT the way it does on two PCs (OppLoadoutToSel) */
@@ -2303,6 +2305,33 @@ static void LogPlaneState(const wchar_t* who, uint8_t* p, uint8_t* n0)
 }
 
 /* once a second (Watch): where the copy is against the mirror point */
+/* (0.5.6) a plane's weapon slots by class name and id byte (+0x2b1, the one a DamageClient names): whether the copy
+ * carries the opponent's weapons and special weapons or this PC's (the selector's specials array read 15 0 for a stand-in
+ * sent as 1 / 2, 2026-11-29). Once per copy, from the watch. */
+static const wchar_t* SafeNameText(const void* fname, wchar_t* out, size_t cap);
+static void WCat(wchar_t* buf, size_t cap, const wchar_t* fmt, ...)
+{
+    size_t len = 0;
+    while (len < cap && buf[len]) ++len;
+    if (len + 1 >= cap) return;
+    va_list ap; va_start(ap, fmt); VFmt(buf + len, cap - len, fmt, ap); va_end(ap);
+}
+static void LogWeapons(const wchar_t* who, uint8_t* p)
+{
+    uint8_t* list = p ? RP(RP(RP(p, 0x16a8), 0x2e0), 0xb0) : NULL;
+    int32_t n = list && Readable(list + 0x28, 0x10) ? R32(list, 0x30) : -1;
+    static wchar_t line[900];
+    line[0] = 0;
+    for (int32_t i = 0; i < n && i < 12; ++i) {
+        uint8_t* w = WeaponIn(p, i);
+        wchar_t nm[80]; nm[0] = 0;
+        uint8_t* cls = w && Readable(w + 0x10, 8) ? RP(w, 0x10) : NULL;
+        if (cls && Readable(cls + 0x18, 8)) SafeNameText(cls + 0x18, nm, 80);
+        WCat(line, 900, L" [%d] %s id %d;", i, nm[0] ? nm : L"?", w && Readable(w + 0x2b1, 1) ? (int32_t)R8(w, 0x2b1) : -1);
+    }
+    Log(L"weapons of the %s plane: %d slot(s):%s", who, n, line);
+}
+
 static void LbWatch(int full)
 {
     if (!g_lbReady) return;
@@ -2314,6 +2343,8 @@ static void LbWatch(int full)
     int32_t sep = (int32_t)ISqrt((uint64_t)((ex * ex + ey * ey + ez * ez) / 10000));
     g_lbErrM = sep > g_cfg.lbOff / 100 ? sep - g_cfg.lbOff / 100 : g_cfg.lbOff / 100 - sep;
     if (!full) return;
+    static uint8_t* weaponsOf;
+    if (weaponsOf != g_lbCopy) { weaponsOf = g_lbCopy; LogWeapons(L"local", g_lbLocal); LogWeapons(L"copy's", g_lbCopy); }
     Log(L"test 4: sends %d (off thread %d), Physics captured %d (largest %d bytes), injected %d, applied %d, ring %d, overflow %d, enc fail %d, dec fail %d, fills %d",
         g_lbSends, g_lbOffThread, g_lbCaptured, g_lbBytesMax, g_lbInjected, g_lbApplied, g_lbCount, g_lbOverflow, g_lbEncFail,
         g_lbDecFail, g_lbFills);
@@ -3566,16 +3597,40 @@ static int L_WireCut(void* lua)
     U.luaSetInteger(lua, ok);
     return 1;
 }
-/* RVNG_StandIn(aircraft, skin) -> 1: the one-PC stand-in opponent flies that plane now and sends its LOADOUT again (a test
+/* RVNG_StandIn(aircraft, skin[, sp1, sp2]) -> 1: the one-PC stand-in opponent flies that plane now and sends its LOADOUT again (a test
  * only, wire 1: the self-test swaps it on STANDBY so the wingman's spot is redrawn again and again, 0.5.6) */
 static int L_StandIn(void* lua)
 {
-    double p = 0, s = -1; int stop = 0;
+    double p = 0, s = -1, s1 = 0, s2 = 0; int stop = 0;
     ArgNextNum(lua, &p, &stop);
     ArgNextNum(lua, &s, &stop);
+    ArgNextNum(lua, &s1, &stop);                                  /* (0.5.6: its specials, optional) */
+    ArgNextNum(lua, &s2, &stop);
     int ok = g_cfg.wire == 1 && g_wireOn && p > 0;
-    if (ok) { g_standInPlane = (int32_t)p; g_standInSkin = (int32_t)s; g_standInLoadout = 0; }
+    if (ok) { g_standInPlane = (int32_t)p; g_standInSkin = (int32_t)s; g_standInSp1 = (int32_t)s1; g_standInSp2 = (int32_t)s2;
+              g_standInLoadout = 0; }
     U.luaSetInteger(lua, ok);
+    return 1;
+}
+/* RVNG_PlaneWpns(0 this PC's plane, 1 the copy) -> its weapon slots' id bytes, "1,2,21" (a test: whose specials the
+ * copy carries, 0.5.6); "" outside a match */
+static int L_PlaneWeapons(void* lua)
+{
+    double v = 0;
+    ArgNumber(lua, &v);
+    uint8_t* p = !g_lbReady ? NULL : v != 0 ? g_lbCopy : g_lbLocal;
+    char b[64]; size_t k = 0;
+    uint8_t* list = p ? RP(RP(RP(p, 0x16a8), 0x2e0), 0xb0) : NULL;
+    int32_t n = list && Readable(list + 0x28, 0x10) ? R32(list, 0x30) : 0;
+    for (int32_t i = 0; i < n && i < 12 && k + 5 < sizeof(b); ++i) {
+        uint8_t* w = WeaponIn(p, i);
+        int id = w && Readable(w + 0x2b1, 1) ? R8(w, 0x2b1) : 0;
+        if (k) b[k++] = ',';
+        if (id >= 100) b[k++] = (char)('0' + id / 100);
+        if (id >= 10) b[k++] = (char)('0' + (id / 10) % 10);
+        b[k++] = (char)('0' + id % 10);
+    }
+    U.luaSetString(lua, b, k);
     return 1;
 }
 /* RVNG_LinkReady(0/1): this PC's ready flag (the ready-up screen) */
@@ -3769,14 +3824,17 @@ static void RegisterLua(void* lua)
         /* RVNG's lobby in the hangar (lobby.h) */
         { "RVNG_HgInfo", L_HgInfo }, { "RVNG_HgSortie", L_HgSortie }, { "RVNG_HgOpp", L_HgOpp }, { "RVNG_HgLeave", L_HgLeave },
         { "RVNG_LoSend", L_LoSend }, { "RVNG_LoPeer", L_LoPeer }, { "RVNG_LoNames", L_LoNames }, { "RVNG_LoPeerName", L_LoPeerNames },
-        { "RVNG_WireCut", L_WireCut }, { "RVNG_StandIn", L_StandIn }, { "RVNG_MatchStat", L_MatchStat }, { "RVNG_MatchEvent", L_MatchEvent },
+        { "RVNG_WireCut", L_WireCut }, { "RVNG_StandIn", L_StandIn }, { "RVNG_PlaneWpns", L_PlaneWeapons }, { "RVNG_MatchStat", L_MatchStat }, { "RVNG_MatchEvent", L_MatchEvent },
     };
     if (!ResolveUE4SS()) { Log(L"Lua bridge: UE4SS exports missing; no RVNG_* functions"); return; }
     for (size_t i = 0; i < sizeof(kFns) / sizeof(kFns[0]); ++i) {
         MsvcString s; memset(&s, 0, sizeof(s));
         size_t n = 0;
         while (kFns[i].name[n]) ++n;
-        if (n > 15) continue;                         /* the small-string buffer holds 15 characters */
+        if (n > 15) {                                 /* the small-string buffer holds 15 characters */
+            Log(L"Lua bridge: a function name over 15 characters, not registered (%d)", (int32_t)i);   /* (0.5.6: one was, silently) */
+            continue;
+        }
         memcpy(s.u.buf, kFns[i].name, n + 1);
         s.size = n; s.cap = 15;
         LuaFn fn = kFns[i].fn;

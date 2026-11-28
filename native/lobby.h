@@ -168,7 +168,11 @@ static void OppLoadoutToSel(uint8_t* sel)
         g_tarrCopy(sel + 0x98, &arr); p = R32(sel, 0xa0);
     }
     uint8_t* sp = RP(sel, 0xc0); int32_t ns = R32(sel, 0xc8);
-    Log(L"test 3: the opponent's weapons %d and parts %d in its selector (sent %d / %d); its specials array %d: %x %x (sent %d / %d)",
+    /* (0.5.6) and its own special weapons: FillSel filled the specials array (+0xc0, int32 ids as the member's +4/+5
+     * bytes, 0 none) from this PC, so the copy carried this pilot's specials, or none where its plane can't carry them
+     * (an F-14A copy with this PC's QAAM: gun and missiles only, 2026-11-29 02:54) */
+    if (sp && ns >= 2 && Writable(sp, 8)) { W32(sp, 0, (int32_t)lo->sp1); W32(sp, 4, (int32_t)lo->sp2); }
+    Log(L"test 3: the opponent's weapons %d and parts %d in its selector (sent %d / %d); its specials array %d: %d %d (sent %d / %d)",
         w, p, (int32_t)lo->nWeapons, (int32_t)lo->nParts, ns, sp && Readable(sp, 8) ? R32(sp, 0) : -1,
         sp && Readable(sp, 8) ? R32(sp, 4) : -1, (int32_t)lo->sp1, (int32_t)lo->sp2);
 }

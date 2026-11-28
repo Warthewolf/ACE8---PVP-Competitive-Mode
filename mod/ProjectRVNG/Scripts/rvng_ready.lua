@@ -67,8 +67,12 @@ local function findWidgets()
   if not ok or type(all) ~= "table" then return false end
   local header, row, help
   for _, o in ipairs(all) do
-    local okN, n = pcall(function() return o:GetFullName() end)
-    if okN and type(n) == "string" and n:find("WBP_Menu_MainTop_000_C", 1, true) and valid(o) then
+    -- (0.5.6) IsValid first: UE4SS's search also lists objects the game is purging (unreachable, their outers maybe freed), and
+    -- GetFullName climbs the outers: the game crashed in UE4SS building one's name as STANDBY replaced the squad page under
+    -- a 2.5 s stall (2026-11-29 03:03). A reachable object's outers are reachable.
+    local okN, n = false, nil
+    if valid(o) then okN, n = pcall(function() return o:GetFullName() end) end
+    if okN and type(n) == "string" and n:find("WBP_Menu_MainTop_000_C", 1, true) then
       if n:find(".Header.", 1, true) then header = o
       elseif n:find(".HelpText.", 1, true) then help = o
       elseif n:find(".CommandList.", 1, true) then

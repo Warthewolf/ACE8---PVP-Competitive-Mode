@@ -1219,6 +1219,16 @@ elseif suite == "hangar_p" then
       return "next"
     end)
   end
+  local spec = tostring(C.spec or 0) == "1"
+  if spec then
+    -- (job.py --conf spec=1, 0.5.6) the stand-in in a Su-57 with LACM (17) only, this pilot's Su-57 with QAAM (21; and LACM
+    -- or none as SP 2): in the match the copy must carry the opponent's specials, not this PC's (FillSel filled them from
+    -- this PC)
+    step("the stand-in in a Su-57 with LACM", 10, function(e)
+      if e == 0 then check(RVNG_StandIn(21010, 21002001, 17, 0) == 1, "the stand-in's new LOADOUT (Su-57, specials 17 / none)"); return nil end
+      if e >= 4 then return "next" end
+    end)
+  end
   local sortieRow, readyRow
   step("SORTIE refused before both are ready", 10, function(e)
     local a = standbyPage()
@@ -1380,8 +1390,8 @@ elseif suite == "hangar_p" then
   end)
   untilState("GamePlaying (14) reached through RVNG's start", 14, 240)
   step("the opponent in its own plane", 5, function()
-    check(RVNG_HgInfo(8) == 10034010, "the opponent's copy flies the stand-in's F-14A (its LOADOUT in slot 1's selector)",
-      "aircraft " .. RVNG_HgInfo(8))
+    check(RVNG_HgInfo(8) == (spec and 21010 or 10034010), "the opponent's copy flies the stand-in's " .. (spec and "Su-57" or "F-14A") ..
+      " (its LOADOUT in slot 1's selector)", "aircraft " .. RVNG_HgInfo(8))
     check(RVNG_OppInfo(3) == 2, "two planes in the match", RVNG_OppInfo(3) .. " plane(s)")
     return "next"
   end)
@@ -1389,6 +1399,17 @@ elseif suite == "hangar_p" then
   step("a picture in flight", 5, function() shot("in_flight"); return "next" end)
   wait("in flight", 8)
   step("a second picture in flight", 5, function() shot("in_flight_2"); return "next" end)
+  if spec then
+    step("the copy's special weapons", 40, function(e)
+      local mine, theirs = RVNG_PlaneWpns(0) or "", RVNG_PlaneWpns(1) or ""
+      if theirs == "" and e < 38 then return nil end
+      local has = function(list, id) return ("," .. list .. ","):find("," .. id .. ",", 1, true) ~= nil end
+      check(has(theirs, 17) and not has(theirs, 21), "the copy carries the opponent's specials (LACM 17), not this PC's (QAAM 21)",
+        string.format("copy %s; this PC's plane %s", theirs, mine))
+      check(has(mine, 21), "this PC's plane keeps its own (QAAM)", mine)
+      return "next"
+    end)
+  end
   if tostring(C.full or 0) == "1" then
     -- (job.py --conf full=1) the match to its end, then the main menu and RVNG's result page after a hangar launch
     untilState("time-up: GameTerminating (15) reached", 15, 330)
@@ -1436,8 +1457,9 @@ elseif suite == "hangar_p" then
       return "next"
     end)
     step("STANDBY again", 150, function(e)
-      if Hangar.phase == "standby" and RVNG_HgInfo(10) == 10034010 then
-        check(true, "STANDBY again with the opponent's F-14A on the wingman's spot (a second session)", string.format("%d s", e))
+      if Hangar.phase == "standby" and RVNG_HgInfo(10) == (spec and 21010 or 10034010) then
+        check(true, "STANDBY again with the opponent's " .. (spec and "Su-57" or "F-14A") .. " on the wingman's spot (a second session)",
+          string.format("%d s", e))
         return "next"
       end
       if e >= 145 then

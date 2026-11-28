@@ -218,8 +218,14 @@ local function findTexts(page)
   if not ok or type(all) ~= "table" then return false end
   local lines, order = {}, {}
   for _, o in ipairs(all) do
-    local okN, n = pcall(function() return o:GetFullName() end)
-    if okN and type(n) == "string" and n:find("WBP_Menu_Hangar_StandbySetting_000_C", 1, true) and valid(o) and onPage(o, page) then
+    -- (0.5.6) IsValid first: UE4SS's search also lists objects the game is purging (unreachable, their outers maybe freed), and
+    -- GetFullName climbs the outers: the game crashed in UE4SS building one's name as STANDBY replaced the squad page under
+    -- a 2.5 s stall (2026-11-29 03:03). A reachable object's outers are reachable.
+    -- Then the page's own blocks by their outers, and only theirs get a name built (not every text block in the game).
+    local mine = valid(o) and onPage(o, page)
+    local okN, n = false, nil
+    if mine then okN, n = pcall(function() return o:GetFullName() end) end
+    if mine and okN and type(n) == "string" and n:find("WBP_Menu_Hangar_StandbySetting_000_C", 1, true) then
       local t = textOf(o) or ""
       local id = keyOf(o)
       -- (0.5.4) its widget tree's number: the order the page built its texts in (UE4SS's search lists them in another
