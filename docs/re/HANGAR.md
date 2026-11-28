@@ -260,6 +260,15 @@ synced launch → the match with the opponent's copy in the opponent's plane. Le
 - **The one-PC pair and stalls:** wire 1's two links tick on the game thread, so a page load that stalls the game more
   than 6 s loses the pair (one `hangar_p` run of 2026-11-29 00:55, the weapons page 11 s). The real link (wire 2) pings
   from its own thread every 5 ms and doesn't see game stalls.
+- **STANDBY's rows by TextID (0.5.6):** LiveLocalizeTextBlock's `TextID` (FString, the localisation key) is the same in
+  every language. Read off STANDBY: `HangarSquadronMenu_Select_WingmanAircraft` (the READY UP row), `HangarConfirmation_Select_Sortie`,
+  `HangarSelectaircraftTitle_Name_Wingman1` (the wingman's callsign), `HangarAircraftCaption_Name_Squadron` (FLIGHT),
+  `HangarSelectaircraftTitle_Name_Player`, `AircraftShort_Name_<plane>`, `WeaponShort_Name_<weapon>`,
+  `HangarConfirmation_Select_Quithangar`, `HangarConfirmation_Description_Sortie`. The rows are matched by key first,
+  the English text second. A search that finds nothing waits 30 frames before the next on that page.
+- **The crash of 2026-11-29 03:03 (UE4SS building a name, STANDBY replacing the squad page under a 2.5 s stall):**
+  UE4SS's search lists objects the game is purging, and GetFullName climbs their outers. Every search now calls IsValid
+  first; the hangar builds names only for STANDBY's own blocks (found by their outers).
 - **Still open:** the hangar's "lag" (the user, 2026-11-28: "that first hangar bit is so laggy"). It isn't known yet
   whether that means the 22 s walk or frame stutter. A direct STANDBY open would skip the pages that set member 0 and the
   weapons array, so it is untried.

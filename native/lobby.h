@@ -163,7 +163,8 @@ static void OppLoadoutToSel(uint8_t* sel)
         arr.data = lo->weapons; arr.num = arr.max = lo->nWeapons;
         g_tarrCopy(sel + 0x88, &arr); w = R32(sel, 0x90);
     }
-    if (g_tarrCopy && lo->nParts > 0 && lo->nParts <= LINK_LO_PARTS && Writable(sel + 0x98, 16)) {
+    /* (parts even when none: no parts is a loadout, and FillOpponent had put this PC's own there) */
+    if (g_tarrCopy && lo->nParts <= LINK_LO_PARTS && Writable(sel + 0x98, 16)) {
         arr.data = lo->parts; arr.num = arr.max = lo->nParts;
         g_tarrCopy(sel + 0x98, &arr); p = R32(sel, 0xa0);
     }

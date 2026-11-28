@@ -675,7 +675,9 @@ elseif suite == "dm_c" or suite == "dm_f" or suite == "net_dm" or suite == "dm_s
     end)
     wait("the mirror flying", 15)
     step("a picture of the mirror", 5, function() say("SHOT mirror_15s"); return "next" end)
-    wait("the mirror flying", 5)
+    -- (0.5.6) 5 s more, and until 100 Physics have gone through (or 30 s): the counts below are of the flow, and a 14 s
+    -- freeze of the whole game right after the start (this PC, 0.7 GB free, 2026-11-29 03:36) left 58
+    step("the mirror flying", 35, function(e) if e >= 30 or (e >= 5 and RVNG_LbInfo(2) >= 100) then return "next" end end)
     step("the mirror flies", 5, function()
       local cap, inj, app = RVNG_LbInfo(2), RVNG_LbInfo(3), RVNG_LbInfo(4)
       check(cap >= 100 and RVNG_LbInfo(7) == 0, "test 4: the local plane's Physics captured at Send and encoded",

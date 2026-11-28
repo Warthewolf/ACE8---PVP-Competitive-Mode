@@ -1036,6 +1036,7 @@ The server tests for this are `server/test/link.test.js`.
   - **Solved (2026-11-29, runtime 0.5.6):** the scoreboard reads the game's own user's name, `UDM+0xfd0 -> +0x10` (FString), which is empty offline. `RVNG_MyName(name)` (main.lua: this pilot's RVNG name from the server's match) is written there by FillOpponent when it is empty, and emptied again at the cleanup. In game (`dm_p`, 02:44): "Test Pilot" on this PC's row at time-up; the name emptied after the match; 47/47.
 - **Still open for the opponent: the airset** (layout found 19:40, `dm_s` 22/22 with a read-only dump):
   - **Today:** each PC sees the other flying its own loadout. The game's FillSel fills the opponent's selector from this PC's data, and FillOpponent copies this PC's weapons (UDM+0xdd8) and parts (UDM+0xde8).
+  - **Since 0.4.3 / 0.5.6 (2026-11-29):** the opponent's LOADOUT (lobby.h, `OppLoadoutToSel`) overwrites slot 1's selector after the fill: aircraft (+0x78) and skin (+0xa8) since 0.4.3; since 0.5.6 also its weapons (+0x88), parts (+0x98, even when none) and special weapons. The specials array is +0xc0 (count +0xc8 = 2), int32 ids as the member's +4/+5 bytes (21 QAAM, 17 LACM, 19 LASM; 0 none); a special the plane can't carry is dropped by the game. Checked in game by each plane's weapon slots (`LogWeapons`, `RVNG_PlaneWpns`: class names `BP_plwp_<kind>_<variant>_C`, the id byte at +0x2b1): `hangar_p full=1 spec=1`, the copy 1,2,17 against this PC's 1,2,21.
   - **The selector** (an MRMM entry +0x10):
 
     | Offset | Holds |
