@@ -1953,21 +1953,23 @@ static int ScoreUpdateLoop(void)
  * the copy, its damage and Killed set, injected through the router as the peer's; agree=1 runs it through DamageArrived
  * first as WireIn does, agree=0 is the control (what 0.5.5 did). */
 static int32_t g_d7[16];             /* (RVNG_HitInfo 32..46: see L_HitInfo) */
+static int32_t g_d7l[8];             /* (the guest's own plane: RVNG_HitInfo 48..54) */
 static uint64_t g_d7Until;           /* (the wait for the copy alive before the control) */
-static int InjectPeerDamage(int32_t dmg, int killed, int agree)
+static int InjectPeerDamage(uint32_t id, int32_t dmg, int killed, int agree)
 {
     if (!g_dmgTplN || !g_router || !g_lbCopy) { Log(L"test 7d: no Damage result captured yet (or no router or copy)"); return 0; }
     uintptr_t sp[2];
     if (!LbDecode(g_dmgTpl, g_dmgTplN, sp)) { Log(L"test 7d: the pattern did not decode"); SpRelease((uint8_t*)sp[1]); return 0; }
     uint8_t* obj = (uint8_t*)sp[0];
     *(int64_t*)(obj + 0x08) = SyncedNow();
-    obj[0x10] = 2; W32(obj, 0x14, Peer());
+    obj[0x10] = 2; W32(obj, 0x14, (int32_t)id);
     W32(obj, DMG_OFF, dmg); obj[DMG_KILLED] = (uint8_t)(killed != 0);
     if (!RecvAllowed(POL_DAMAGE, R8(obj, 0x10), (uint32_t)R32(obj, 0x14), Me())) {
         Log(L"test 7d: D1's receive rule refused it"); SpRelease((uint8_t*)sp[1]); return 0;
     }
     if (agree) DamageArrived(obj);
-    Log(L"test 7d: a Damage result for the copy (2/%d) injected as the peer's: damage %d (asked %d), Killed %d, %s", Peer(),
+    Log(L"test 7d: a Damage result for %s (2/%d) injected as the peer's: damage %d (asked %d), Killed %d, %s",
+        id == (uint32_t)Peer() ? L"the copy" : L"this PC's own plane", (int32_t)id,
         R32(obj, DMG_OFF), dmg, (int32_t)R8(obj, DMG_KILLED), agree ? L"through DamageArrived" : L"as sent (the control)");
     static uint8_t uid[16];
     *(int32_t*)(uid + 8) = Peer();
@@ -1987,7 +1989,7 @@ static void RespawnCopyHere(void)
 
 static void HitStep(void)
 {
-    if (!g_cfg.hit || !g_cfg.lbRole3 || !g_lbReady || g_hitPhase >= 17) return;
+    if (!g_cfg.hit || !g_cfg.lbRole3 || !g_lbReady || g_hitPhase >= 20) return;
     uint64_t t = GetTickCount64();
     if (g_hitPhase == 0) { g_hitPhase = 1; g_hitAt = t + 25000; return; }   /* (after the mirror's checks at 20 s) */
     if (t < g_hitAt) return;
@@ -2072,7 +2074,7 @@ static void HitStep(void)
         if (COPY_LEFT() <= 0 && t < g_d7Until) return;   /* (the copy alive first) */
         LogHitState(L"test 7d: before the control");
         g_d7[0] = COPY_LEFT();
-        g_d7[1] = InjectPeerDamage(g_d7[0] + 50, 0, 0);
+        g_d7[1] = InjectPeerDamage((uint32_t)Peer(), g_d7[0] + 50, 0, 0);
         g_hitPhase = 13; g_hitAt = t + 3000;
     } else if (g_hitPhase == 13) {
         g_d7[2] = R32(g_lbCopy, PLANE_HP); g_d7[3] = R8(g_lbCopy, 0x3c2e);
@@ -2081,12 +2083,12 @@ static void HitStep(void)
         g_hitPhase = 14; g_hitAt = t + 6000;
     } else if (g_hitPhase == 14) {                       /* 7d: the same, through DamageArrived */
         g_d7[11] = COPY_LEFT(); g_d7[12] = g_dmgAgreed;
-        g_d7[4] = InjectPeerDamage(g_d7[11] + 50, 0, 1);
+        g_d7[4] = InjectPeerDamage((uint32_t)Peer(), g_d7[11] + 50, 0, 1);
         g_hitPhase = 15; g_hitAt = t + 3000;
     } else if (g_hitPhase == 15) {
         g_d7[5] = R32(g_lbCopy, PLANE_HP); g_d7[6] = R8(g_lbCopy, 0x3c2e);
         LogHitState(L"test 7d: 3 s after the agreed hit");
-        g_d7[7] = InjectPeerDamage(1, 1, 1);             /* 7d: a 1-point hit that killed on the peer's PC */
+        g_d7[7] = InjectPeerDamage((uint32_t)Peer(), 1, 1, 1);             /* 7d: a 1-point hit that killed on the peer's PC */
         g_hitPhase = 16; g_hitAt = t + 3000;
     } else if (g_hitPhase == 16) {
         g_d7[8] = R32(g_lbCopy, PLANE_HP); g_d7[9] = R8(g_lbCopy, 0x3c2e); g_d7[10] = g_dmgAgreed - g_d7[12];
@@ -2094,7 +2096,20 @@ static void HitStep(void)
         RespawnCopyHere();
         g_d7[13] = R32(g_lbCopy, PLANE_HP);
         LogHitState(L"test 7d: the copy respawned");
-        g_hitPhase = 17;
+        g_hitPhase = g_cfg.guest ? 17 : 20; g_hitAt = t + 3000;
+    } else if (g_hitPhase == 17) {                       /* 7d, the guest: the host's results for this PC's own plane */
+        g_d7l[0] = R32(g_lbLocal, PLANE_HP) / 10 + R32(g_lbLocal, PLANE_SHIELD) / 10;
+        g_d7l[1] = InjectPeerDamage((uint32_t)Me(), g_d7l[0] + 50, 0, 1);   /* (the host: not killed) */
+        g_hitPhase = 18; g_hitAt = t + 3000;
+    } else if (g_hitPhase == 18) {
+        g_d7l[2] = R32(g_lbLocal, PLANE_HP);
+        Log(L"test 7d: this PC's own plane 3 s after the host's not-killed hit: health %d (x10)", g_d7l[2]);
+        g_d7l[3] = InjectPeerDamage((uint32_t)Me(), 1, 1, 1);               /* (the host: killed) */
+        g_hitPhase = 19; g_hitAt = t + 3000;
+    } else if (g_hitPhase == 19) {
+        g_d7l[4] = R32(g_lbLocal, PLANE_HP);
+        Log(L"test 7d: this PC's own plane 3 s after the host's killing hit: health %d (x10); the game's auto sortie next", g_d7l[4]);
+        g_hitPhase = 20;
     }
 }
 
@@ -3347,7 +3362,10 @@ static int L_HitInfo(void* lua)
                  * it, (39) the agreed kill injected, (40) (41) after it, (42) results DamageArrived changed, (43) the
                  * copy's health + shield before the agreed hit, (45) the copy's health after the last respawn,
                  * (46) the pattern's size */
-                k >= 32 && k <= 43 ? g_d7[k == 43 ? 11 : k - 32] : k == 45 ? g_d7[13] : k == 46 ? (int32_t)g_dmgTplN : -1;
+                k >= 32 && k <= 43 ? g_d7[k == 43 ? 11 : k - 32] : k == 45 ? g_d7[13] : k == 46 ? (int32_t)g_dmgTplN :
+                /* (47) the local plane's health now (x10); the guest's own plane: (48) its health + shield before, (49)
+                 * the not-killed hit injected, (50) its health after (x10), (51) the killing hit injected, (52) after */
+                k == 47 ? (g_lbLocal ? R32(g_lbLocal, PLANE_HP) : -1) : k >= 48 && k <= 52 ? g_d7l[k - 48] : -1;
     U.luaSetInteger(lua, r);
     return 1;
 }

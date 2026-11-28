@@ -197,6 +197,10 @@ local function untilState(name, want, timeout)
   end)
 end
 
+-- (0.5.6) a wait in flight that ends at time-up: with test 7d's stages dm_g's 90 s of flight ran past it, and the game
+-- had gone on past state 15 to the menu before the time-up step looked (a 9-minute timeout, 2026-11-29 01:49)
+local function flying(name, s) step(name, nil, function(e) if e >= s or stateNow() >= 15 then return "next" end end) end
+
 local function heldAt(want, s)
   step(string.format("held at %d for %d s", want, s), nil, function(e)
     local now = stateNow()
@@ -482,9 +486,9 @@ elseif suite == "dm_b" then
   prefix(hooks)
   travel()
   untilState("GamePlaying (14) reached through RVNG's start", 14, 240)
-  wait("in flight", 10)
+  flying("in flight", 10)
   step("a picture in flight", 5, function() say("SHOT in_flight_10s"); return "next" end)
-  wait("in flight", 80)
+  flying("in flight", 80)
   step("a picture in flight", 5, function() say("SHOT in_flight_90s"); return "next" end)
   untilState("time-up: GameTerminating (15) reached", 15, 330)
   heldAt(15, 30)
@@ -799,6 +803,25 @@ end
       return "next"
     end)
     damageAgreeStep(150)
+    -- 7d on the guest's own plane: the host's results for it (the night's other case, 2026-11-28 23:2x: the host saw the
+    -- guest die, the guest's own plane, with all its shield and parts, lived on)
+    step("the host's Damage results for this PC's own plane (7d)", 30, function()
+      if RVNG_HitInfo(0) < 20 then return nil end
+      local i = function(k) return RVNG_HitInfo(k) end
+      check(i(49) == 1 and i(50) > 0, "7d: a hit the host didn't count as a kill leaves this PC's own plane alive",
+        string.format("%d before (health + shield), health %d after (x10)", i(48), i(50)))
+      check(i(51) == 1 and i(52) <= 0, "7d: a 1-point hit the host counted as a kill kills this PC's own plane",
+        string.format("health %d (x10)", i(52)))
+      return "next"
+    end)
+    step("this PC's plane back after the host's kill", 45, function(e)
+      if RVNG_HitInfo(47) > 0 then
+        check(true, "the game's auto sortie brought this PC's own plane back", string.format("health %d (x10), %d s", RVNG_HitInfo(47), e))
+        say("SHOT guest_back")
+        return "next"
+      end
+      if e >= 43 then check(false, "this PC's own plane back after the host's kill", "health " .. RVNG_HitInfo(47)); return "next" end
+    end)
   end
   if suite == "dm_f" then
     step("the local plane's faction", 5, function()
@@ -808,9 +831,9 @@ end
       return "next"
     end)
   end
-  wait("in flight", 10)
+  flying("in flight", 10)
   step("a picture in flight", 5, function() say("SHOT in_flight_10s"); return "next" end)
-  wait("in flight", 80)
+  flying("in flight", 80)
   step("a picture in flight", 5, function() say("SHOT in_flight_90s"); return "next" end)
   untilState("time-up: GameTerminating (15) reached", 15, 330)
   if suite == "dm_stats" then
