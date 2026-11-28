@@ -1151,6 +1151,7 @@ typedef int64_t  (*ClockNowFn)(void);
 static ClockObjFn g_clockObj;
 static ClockNowFn g_clockNow;
 static volatile int32_t g_clockSkewMs = -1, g_clockSkewMaxMs = -1, g_clockSamples;
+static volatile int32_t g_clockOver;        /* (0.5.6: samples after the first 25 more than 200 ms off) */
 static int64_t SyncedNow(void)
 {
     uint8_t* c = g_clockObj ? g_clockObj() : NULL;
@@ -1390,7 +1391,7 @@ static void LbRegister(uint8_t* gm)
     uint8_t* phys = RP(n, 0x98);
     g_lbPhysVt = phys ? RP(phys, 0) : NULL;
     g_lbLocal = local; g_lbCopy = copy; g_lbLocalN = n; g_lbCopyN = copyN;
-    g_clockSamples = 0; g_clockSkewMs = -1; g_clockSkewMaxMs = -1;   /* (each match's own: ClockSample) */
+    g_clockSamples = 0; g_clockSkewMs = -1; g_clockSkewMaxMs = -1; g_clockOver = 0;   /* (each match's own: ClockSample) */
     ActorLoc(copy, g_lbStart);
     LogKeys(sm, L"after");
     Log(L"test 4: registered: local %p N %p (key %p), copy %p N %p (key %p); Physics fill exe+%x, Physics vtable exe+%x; mirror %d cm ahead",
@@ -1417,10 +1418,16 @@ static void ClockSample(uint8_t* obj)
     int32_t ms = (int32_t)((d < 0 ? -d : d) / 10000);
     /* (0.5.5) the largest difference leaves out the first 25 messages (2 s): with the local plane role 3 the game stamps
      * its first Physics messages before its clock settles (2169 ms on the first 4 in dm_p, then 0-1 ms all match) */
-    g_clockSkewMs = ms; if (g_clockSamples >= 25 && ms > g_clockSkewMaxMs) g_clockSkewMaxMs = ms; ++g_clockSamples;
+    g_clockSkewMs = ms; if (g_clockSamples >= 25 && ms > g_clockSkewMaxMs) g_clockSkewMaxMs = ms;
+    /* (0.5.6) a single late stamp is a frame hitch (267 ms once in dm_g, 2026-11-29 01:2x); a wrong clock is off on every
+     * message: counted, and the first few logged with when they came */
+    if (g_clockSamples >= 25 && ms > 200 && ++g_clockOver <= 5)
+        Log(L"clock: a Physics message stamped %d ms off the synced clock (message %d of the match)", ms, g_clockSamples);
+    ++g_clockSamples;
 }
 static void WireOut(Link* L, uint8_t* obj, int phys);
 /* D1 in an RVNG match (loopback): Send replaced; nothing is ever passed on. Outside one the game's own Send runs */
+static uint8_t g_dmgTpl[LB_MAX]; static uint32_t g_dmgTplN;          /* (test 7d: the first Damage result this PC sent) */
 static uintptr_t OnSend(uintptr_t a, uintptr_t spp, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f, uintptr_t g, uintptr_t h)
 {
     if (!g_cfg.loopback) return g_origSend(a, spp, c, d, e, f, g, h);
@@ -1439,6 +1446,10 @@ static uintptr_t OnSend(uintptr_t a, uintptr_t spp, uintptr_t c, uintptr_t d, ui
          * the filter in game; the loopback below still mirrors Physics only */
         int allowed = cls >= 0 && SendAllowed(g_lbCls[cls].pol, R8(obj, 0x10), (uint32_t)R32(obj, 0x14), Me());
         if (allowed) ++g_lbCls[cls].relay;
+        if (g_cfg.hit && cls >= 0 && g_lbCls[cls].pol == POL_DAMAGE && !g_dmgTplN) {   /* (test 7d's pattern: a real one) */
+            uint32_t n = LbEncode(obj, g_dmgTpl, sizeof(g_dmgTpl));
+            if (n) { g_dmgTplN = n; Log(L"test 7d: a Damage result captured as the pattern (%d bytes)", (int32_t)n); }
+        }
         if (g_lbReady && g_cfg.wire == 2) {
             if (allowed) WireOut(&g_link, obj, *(void**)obj == g_lbPhysVt);
         } else if (g_lbReady && g_cfg.wire == 1 && cls >= 0 && g_lbCls[cls].loop && R8(obj, 0x10) == 2 &&
@@ -1935,9 +1946,48 @@ static int ScoreUpdateLoop(void)
     return 1;
 }
 
+/* ---- test 7d (0.5.6): Damage results from the other PC ------------------------------------------------------------
+ * A result carries the damage and the Killed flag; the receiving game applies the damage to its own plane. The copy
+ * lacks the peer's parts, shield and defence, so a hit the peer survived could empty the copy (the guest's copy of the
+ * host died and stayed frozen, 2026-11-28 23:1x). The pattern is the first real Damage result this PC sent, re-keyed to
+ * the copy, its damage and Killed set, injected through the router as the peer's; agree=1 runs it through DamageArrived
+ * first as WireIn does, agree=0 is the control (what 0.5.5 did). */
+static int32_t g_d7[16];             /* (RVNG_HitInfo 32..46: see L_HitInfo) */
+static uint64_t g_d7Until;           /* (the wait for the copy alive before the control) */
+static int InjectPeerDamage(int32_t dmg, int killed, int agree)
+{
+    if (!g_dmgTplN || !g_router || !g_lbCopy) { Log(L"test 7d: no Damage result captured yet (or no router or copy)"); return 0; }
+    uintptr_t sp[2];
+    if (!LbDecode(g_dmgTpl, g_dmgTplN, sp)) { Log(L"test 7d: the pattern did not decode"); SpRelease((uint8_t*)sp[1]); return 0; }
+    uint8_t* obj = (uint8_t*)sp[0];
+    *(int64_t*)(obj + 0x08) = SyncedNow();
+    obj[0x10] = 2; W32(obj, 0x14, Peer());
+    W32(obj, DMG_OFF, dmg); obj[DMG_KILLED] = (uint8_t)(killed != 0);
+    if (!RecvAllowed(POL_DAMAGE, R8(obj, 0x10), (uint32_t)R32(obj, 0x14), Me())) {
+        Log(L"test 7d: D1's receive rule refused it"); SpRelease((uint8_t*)sp[1]); return 0;
+    }
+    if (agree) DamageArrived(obj);
+    Log(L"test 7d: a Damage result for the copy (2/%d) injected as the peer's: damage %d (asked %d), Killed %d, %s", Peer(),
+        R32(obj, DMG_OFF), dmg, (int32_t)R8(obj, DMG_KILLED), agree ? L"through DamageArrived" : L"as sent (the control)");
+    static uint8_t uid[16];
+    *(int32_t*)(uid + 8) = Peer();
+    uintptr_t sender[2] = { (uintptr_t)uid, 0 };
+    g_router(RP(g_gi, GI_STRIX_MGR), sender, sp);
+    SpRelease((uint8_t*)sp[1]);
+    return 1;
+}
+static void RespawnCopyHere(void)
+{
+    double at[3] = { 0, 0, 0 }, rot[3] = { 0, 0, 0 };
+    ActorLoc(g_lbCopy, at);
+    RespawnFn rf = (RespawnFn)(*(void***)g_lbCopy)[0xbf8 / 8];
+    rf(g_lbCopy, at, rot, 0);
+}
+#define COPY_LEFT() (R32(g_lbCopy, PLANE_HP) / 10 + R32(g_lbCopy, PLANE_SHIELD) / 10)
+
 static void HitStep(void)
 {
-    if (!g_cfg.hit || !g_cfg.lbRole3 || !g_lbReady || g_hitPhase >= 12) return;
+    if (!g_cfg.hit || !g_cfg.lbRole3 || !g_lbReady || g_hitPhase >= 17) return;
     uint64_t t = GetTickCount64();
     if (g_hitPhase == 0) { g_hitPhase = 1; g_hitAt = t + 25000; return; }   /* (after the mirror's checks at 20 s) */
     if (t < g_hitAt) return;
@@ -2016,8 +2066,35 @@ static void HitStep(void)
             LogHitState(L"death relay: after the local respawn");
             Log(L"death relay: local health %d, copy health %d (x10); Respawn sent %d", g_deathLocalHp2, g_deathCopyHp, resp);
             if (resp > 0 && t < g_hitAt) { g_hitAt = t + 1500; g_hitPhase = 11; if (g_deathWait++ < 1) return; }
-            g_hitPhase = 12;
+            g_hitPhase = 12; g_hitAt = t + 3000; g_d7Until = t + 23000;
         }
+    } else if (g_hitPhase == 12) {                       /* 7d: the control: a hit the peer survived, as sent */
+        if (COPY_LEFT() <= 0 && t < g_d7Until) return;   /* (the copy alive first) */
+        LogHitState(L"test 7d: before the control");
+        g_d7[0] = COPY_LEFT();
+        g_d7[1] = InjectPeerDamage(g_d7[0] + 50, 0, 0);
+        g_hitPhase = 13; g_hitAt = t + 3000;
+    } else if (g_hitPhase == 13) {
+        g_d7[2] = R32(g_lbCopy, PLANE_HP); g_d7[3] = R8(g_lbCopy, 0x3c2e);
+        LogHitState(L"test 7d: 3 s after the control");
+        if (g_d7[2] <= 0 || g_d7[3]) { RespawnCopyHere(); LogHitState(L"test 7d: the copy respawned after the control"); }
+        g_hitPhase = 14; g_hitAt = t + 6000;
+    } else if (g_hitPhase == 14) {                       /* 7d: the same, through DamageArrived */
+        g_d7[11] = COPY_LEFT(); g_d7[12] = g_dmgAgreed;
+        g_d7[4] = InjectPeerDamage(g_d7[11] + 50, 0, 1);
+        g_hitPhase = 15; g_hitAt = t + 3000;
+    } else if (g_hitPhase == 15) {
+        g_d7[5] = R32(g_lbCopy, PLANE_HP); g_d7[6] = R8(g_lbCopy, 0x3c2e);
+        LogHitState(L"test 7d: 3 s after the agreed hit");
+        g_d7[7] = InjectPeerDamage(1, 1, 1);             /* 7d: a 1-point hit that killed on the peer's PC */
+        g_hitPhase = 16; g_hitAt = t + 3000;
+    } else if (g_hitPhase == 16) {
+        g_d7[8] = R32(g_lbCopy, PLANE_HP); g_d7[9] = R8(g_lbCopy, 0x3c2e); g_d7[10] = g_dmgAgreed - g_d7[12];
+        LogHitState(L"test 7d: 3 s after the agreed kill");
+        RespawnCopyHere();
+        g_d7[13] = R32(g_lbCopy, PLANE_HP);
+        LogHitState(L"test 7d: the copy respawned");
+        g_hitPhase = 17;
     }
 }
 
@@ -2186,8 +2263,8 @@ static void LbWatch(int full)
     Log(L"test 4: sends %d (off thread %d), Physics captured %d (largest %d bytes), injected %d, applied %d, ring %d, overflow %d, enc fail %d, dec fail %d, fills %d",
         g_lbSends, g_lbOffThread, g_lbCaptured, g_lbBytesMax, g_lbInjected, g_lbApplied, g_lbCount, g_lbOverflow, g_lbEncFail,
         g_lbDecFail, g_lbFills);
-    Log(L"test 4: the synced clock against Physics TriggerTimes: last %d ms, largest %d ms (%d samples)", g_clockSkewMs,
-        g_clockSkewMaxMs, g_clockSamples);
+    Log(L"test 4: the synced clock against Physics TriggerTimes: last %d ms, largest %d ms (%d samples, %d over 200 ms)", g_clockSkewMs,
+        g_clockSkewMaxMs, g_clockSamples, g_clockOver);
     Log(L"test 4: local at (%d, %d, %d) m, copy at (%d, %d, %d) m: %d m apart (mirror %d m ahead), the copy %d m from its start",
         (int32_t)(a[0] / 100), (int32_t)(a[1] / 100), (int32_t)(a[2] / 100), (int32_t)(b[0] / 100), (int32_t)(b[1] / 100),
         (int32_t)(b[2] / 100), sep, g_cfg.lbOff / 100, g_lbMovedM);
@@ -3159,6 +3236,7 @@ static int L_LbInfo(void* lua)
     int k = (int)v;
     U.luaSetInteger(lua, k == 0 ? g_lbReady : k == 1 ? g_lbSends : k == 2 ? g_lbCaptured : k == 3 ? g_lbInjected :
                          k == 4 ? g_lbApplied : k == 5 ? g_lbErrM : k == 6 ? g_lbMovedM : k == 8 ? g_clockSkewMaxMs :
+                         k == 9 ? g_clockOver : k == 10 ? g_clockSamples :
                          g_lbEncFail + g_lbDecFail);
     return 1;
 }
@@ -3263,7 +3341,13 @@ static int L_HitInfo(void* lua)
                 k == 20 ? g_d3Injected : k == 21 ? g_suBuilt : k == 22 ? g_suInjected : k == 23 ? g_suLocal :
                 k == 24 ? g_suCopy : k == 25 ? g_suBytes : k == 26 ? LoopedCount(L"FLiveMessageDestroyedLocation") :
                 k == 27 ? LoopedCount(L"FLiveMessageRespawn") : k == 28 ? g_deathLocalHp : k == 29 ? g_deathCopyFlag :
-                k == 30 ? g_deathCopyHp : k == 31 ? g_deathLocalHp2 : -1;
+                k == 30 ? g_deathCopyHp : k == 31 ? g_deathLocalHp2 :
+                /* test 7d: (32) the copy's health + shield before the control (units), (33) the control injected, (34)
+                 * (35) the copy's health (x10) and destroyed flag after it, (36) the agreed hit injected, (37) (38) after
+                 * it, (39) the agreed kill injected, (40) (41) after it, (42) results DamageArrived changed, (43) the
+                 * copy's health + shield before the agreed hit, (45) the copy's health after the last respawn,
+                 * (46) the pattern's size */
+                k >= 32 && k <= 43 ? g_d7[k == 43 ? 11 : k - 32] : k == 45 ? g_d7[13] : k == 46 ? (int32_t)g_dmgTplN : -1;
     U.luaSetInteger(lua, r);
     return 1;
 }

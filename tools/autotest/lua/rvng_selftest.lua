@@ -680,8 +680,12 @@ elseif suite == "dm_c" or suite == "dm_f" or suite == "net_dm" or suite == "dm_s
       check(RVNG_LbInfo(6) >= 1000, "test 4: the copy flies (moved from its start)", RVNG_LbInfo(6) .. " m")
       check(RVNG_LbInfo(5) >= 0 and RVNG_LbInfo(5) <= 300, "test 4: the copy keeps to the mirror point",
         RVNG_LbInfo(5) .. " m off")
-      check(RVNG_LbInfo(8) >= 0 and RVNG_LbInfo(8) <= 200, "the game's synced clock, read by RVNG, matches the Physics TriggerTimes",
-        "largest difference " .. RVNG_LbInfo(8) .. " ms")
+      -- (0.5.6) a wrong clock is off on every message; a frame hitch makes one late stamp (267 ms once in dm_g, 01:2x):
+      -- at most 1 % of the messages over 200 ms, none over a second
+      local over, n = RVNG_LbInfo(9), RVNG_LbInfo(10)
+      check(RVNG_LbInfo(8) >= 0 and RVNG_LbInfo(8) <= 1000 and over >= 0 and over * 100 <= math.max(n, 1),
+        "the game's synced clock, read by RVNG, matches the Physics TriggerTimes",
+        string.format("largest difference %d ms; %d of %d messages over 200 ms", RVNG_LbInfo(8), over, n))
       if wire1 then
         -- the link (link.h) carried it: this PC's link A sent DATA, the stand-in peer's link B received it
         local W = RVNG_WireInfo
@@ -695,6 +699,26 @@ elseif suite == "dm_c" or suite == "dm_f" or suite == "net_dm" or suite == "dm_s
       return "next"
     end)
   end
+-- test 7d (0.5.6): Damage results from the other PC, re-keyed to the copy (the guest's copy of the host died from a hit
+-- the host survived and stayed frozen, 2026-11-28): the control as 0.5.5 had it, then through DamageArrived
+local function damageAgreeStep(maxS)
+  step("Damage results from the other PC (7d)", maxS, function()
+    if RVNG_HitInfo(0) < 17 then return nil end
+    local i = function(k) return RVNG_HitInfo(k) end
+    say("SHOT copy_after_7d")
+    check(i(46) > 0, "7d: a real Damage result captured as the pattern", i(46) .. " bytes")
+    -- (by health: the copy's +0x3c2e stays 1 from the death relayed earlier in the suite, through its respawns)
+    check(i(33) == 1 and i(34) <= 0, "7d, the control (as 0.5.5): a hit the other PC survived, applied as sent, emptied the copy",
+      string.format("copy %d before (health + shield), health %d after (x10), destroyed %d", i(32), i(34), i(35)))
+    check(i(36) == 1 and i(37) > 0, "7d: the same hit through DamageArrived leaves the copy alive",
+      string.format("copy %d before, health %d after (x10), destroyed %d", i(43), i(37), i(38)))
+    check(i(39) == 1 and i(40) <= 0, "7d: a 1-point hit that killed on the other PC kills the copy",
+      string.format("health %d (x10), destroyed %d", i(40), i(41)))
+    check(i(42) >= 2, "7d: DamageArrived changed both results", i(42) .. " changed")
+    check(i(45) > 0, "7d: the copy respawned after", string.format("health %d (x10)", i(45)))
+    return "next"
+  end)
+end
   if suite == "dm_h" then
     -- test 7 (hit=1): the local plane (role 3, the host) hits the copy through the copy's own TakeDamage: 30 %, then a
     -- lethal hit, then the copy is respawned through its own respawn slot (the DLL runs it 20 s after the mirror is armed)
@@ -752,6 +776,7 @@ elseif suite == "dm_c" or suite == "dm_f" or suite == "net_dm" or suite == "dm_s
         string.format("local health %d, %d Respawn mirrored, copy health %d (x10)", i(31), i(27), i(30)))
       return "next"
     end)
+    damageAgreeStep(60)
   end
   if suite == "dm_g" then
     -- D3 / D4 (guest=1): this PC is the guest (player 2, Bravo); the copy is the host's plane (2/1). The guest's hits on it
@@ -773,6 +798,7 @@ elseif suite == "dm_c" or suite == "dm_f" or suite == "net_dm" or suite == "dm_s
       check(i(6) > 0, "the host's plane respawned through its own respawn slot", string.format("health %d (x10)", i(6)))
       return "next"
     end)
+    damageAgreeStep(150)
   end
   if suite == "dm_f" then
     step("the local plane's faction", 5, function()
