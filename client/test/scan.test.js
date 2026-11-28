@@ -34,12 +34,18 @@ test('scan: the anti-cheat folder and the protected launcher are never read, not
     fsx.mkdirSync(px.join(root, 'Game', 'EasyAntiCheat'), { recursive: true });       // (deeper: an ordinary folder)
     fsx.writeFileSync(px.join(root, 'Game', 'EasyAntiCheat', 'mod.dll'), 'x');
     fsx.writeFileSync(px.join(root, 'game.exe'), 'x');
+    // ACZero at the root: another game's mod setup, never read either (2026-11-28); deeper it's an ordinary folder
+    fsx.mkdirSync(px.join(root, 'ACZero', 'mods'), { recursive: true });
+    fsx.writeFileSync(px.join(root, 'ACZero', 'version.dll'), 'x');
+    fsx.writeFileSync(px.join(root, 'ACZero', 'mods', 'psm.dll'), 'x');
+    fsx.mkdirSync(px.join(root, 'Game', 'ACZero'), { recursive: true });
+    fsx.writeFileSync(px.join(root, 'Game', 'ACZero', 'x.dll'), 'x');
     const opened = [];
     const realOpen = fsx.openSync;
     fsx.openSync = (f, ...r) => { opened.push(String(f)); return realOpen(f, ...r); };
     let files;
     try { files = scanDir(root, { useCache: false }).map((f) => f.path); } finally { fsx.openSync = realOpen; }
-    assert.deepEqual(files, ['Game/EasyAntiCheat/mod.dll', 'game.exe']);
-    assert.ok(!opened.some((f) => /start_protected_game|[\/]EasyAntiCheat[\/](EasyAntiCheat_EOS|Certificates)/i.test(f)), 'never opened');
+    assert.deepEqual(files.sort(), ['Game/ACZero/x.dll', 'Game/EasyAntiCheat/mod.dll', 'game.exe']);
+    assert.ok(!opened.some((f) => /start_protected_game|[\/]EasyAntiCheat[\/](EasyAntiCheat_EOS|Certificates)|[\/]ACZero[\/](version|mods)/i.test(f)), 'never opened');
   } finally { fsx.rmSync(root, { recursive: true, force: true }); }
 });

@@ -57,3 +57,27 @@ test('unknown game version and missing runtime stats are rejected', () => {
   assert.equal(evaluate({ files: [] }, null, approved).verdict, 'rejected');
   assert.ok(codes(evaluate({ files: [...BASE_FILES, MOD_FILE] }, baseline, approved)).includes('runtime_stats_missing'));
 });
+
+test('files outside the game the server never compares: ACZero, steam_appid.txt, the Mod Launcher\'s loadorder.txt', () => {
+  // 2026-11-28: the first clean list was made on a PC with ACZero/ and launch tools' steam_appid.txt files; a clean
+  // install without them failed as missing_file, and the launcher's loadorder.txt as an unapproved loader file.
+  const extras = [
+    { path: 'ACZero/version.dll', size: 183296, sha256: H('1') }, { path: 'ACZero/mods/psm.dll', size: 71680, sha256: H('2') },
+    { path: 'steam_appid.txt', size: 9, sha256: H('3') }, { path: 'Game/Binaries/Win64/steam_appid.txt', size: 7, sha256: H('4') },
+  ];
+  const withExtras = { manifest: { files: [...BASE_FILES, ...extras] }, aircraft: AIRCRAFT };
+  const without = evaluate({ files: [...BASE_FILES, MOD_FILE], runtime: rt }, withExtras, approved);
+  assert.equal(without.verdict, 'clean', JSON.stringify(without.findings));
+  // other copies of them (an older scanner still sends ACZero) are not extra files either, and leave the manifest hash alone
+  const loadorder = { path: 'Game\\Binaries\\Win64\\ue4ss\\Mods\\IoStoreLoaderMod\\loadorder.txt', size: 12, sha256: H('5') };
+  const other = evaluate({ files: [...BASE_FILES, MOD_FILE, ...extras.map((f) => ({ ...f, sha256: H('9') })), loadorder,
+    { path: 'aczero/mods/new.dll', size: 1, sha256: H('6') }], runtime: rt }, withExtras, approved);
+  assert.equal(other.verdict, 'clean', JSON.stringify(other.findings));
+  assert.equal(other.manifestHash, without.manifestHash);
+  // still checked: a proxy DLL next to the game, files in the Mod Loader's folder, a folder that only starts with ACZero
+  const near = evaluate({ files: [...BASE_FILES, MOD_FILE, { path: 'Game/Binaries/Win64/version.dll', size: 1, sha256: H('7') },
+    { path: 'Game/Binaries/Win64/ue4ss/Mods/IoStoreLoaderMod/cheat_P.utoc', size: 1, sha256: H('8') },
+    { path: 'ACZeroX/a.dll', size: 1, sha256: H('a') }], runtime: rt }, withExtras, approved);
+  assert.equal(near.verdict, 'rejected');
+  assert.deepEqual(codes(near).sort(), ['proxy_dll_injection', 'unapproved_binary', 'unapproved_pak_mod']);
+});

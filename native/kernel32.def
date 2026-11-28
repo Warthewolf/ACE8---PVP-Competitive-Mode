@@ -34,3 +34,17 @@ ExitProcess
 K32EnumProcessModules
 QueryPerformanceCounter
 QueryPerformanceFrequency
+FindFirstFileW
+FindNextFileW
+FindClose
+DeleteFileW
+MoveFileExW
+GetSystemTimeAsFileTime
+GetFileAttributesW
+GetFileInformationByHandle
+GetFileInformationByHandleEx
+MultiByteToWideChar
+SetThreadPriority
+GetCurrentThread
+GetLastError
+GetCommandLineW

@@ -36,6 +36,16 @@ const PROXY_DLLS = new Set([
   'dxgi.dll', 'd3d9.dll', 'd3d11.dll', 'd3d12.dll', 'dinput8.dll', 'version.dll', 'winmm.dll', 'dwmapi.dll',
   'xinput1_3.dll', 'xinput1_4.dll', 'xinput9_1_0.dll', 'dsound.dll', 'winhttp.dll', 'opengl32.dll',
 ]);
+// Never compared, in either direction (not required by the clean list, never reported as extra): files that are not
+// part of ACE COMBAT 8's Steam download and that the game never loads. The first build's clean list was made on a PC
+// that had them, so every clean install failed on them as missing (2026-11-28; the user: "this mod does NOT need to
+// read the aczero files"). The scanners never read ACZero/ from 0.5.1 on; older ones still send it.
+// - ACZero/ at the install root: another game's mod setup some players keep there (its own version.dll and mods).
+//   A proxy DLL only loads next to AceCombat8.exe, which is still checked, as is every module the game loads.
+// - steam_appid.txt at the root and next to AceCombat8.exe: written by launch tools, not by Steam; only an app id.
+// - the Mod Launcher's loadorder.txt in the Mod Loader's folder: it can only switch on or order the pak mods in that
+//   folder and ~mods (a name that isn't one of them is skipped by the loader), and each of those is checked as a file.
+const IGNORED = /^(aczero(\/|$)|steam_appid\.txt$|game\/binaries\/win64\/steam_appid\.txt$|game\/binaries\/win64\/ue4ss\/mods\/iostoreloadermod\/loadorder\.txt$)/;
 // System modules that are always legitimately loaded; anything else outside the baseline is reported.
 const SYSTEM_MODULE_ALLOW = /^(ntdll|kernel32|kernelbase|user32|gdi32|advapi32|ws2_32|d3d1[12]|dxgi|xinput1_4|steam_api64|steamclient64|gameoverlayrenderer64|nvwgf2umx|amdxx64|amdxc64|vulkan-1)\.dll$/i;
 
@@ -197,13 +207,14 @@ function evaluate(report, baseline, approved) {
   for (const f of report.files) {
     if (!isPlainObject(f) || typeof f.path !== 'string') continue;
     const k = norm(f.path);
+    if (IGNORED.test(k)) continue;
     // Two entries for one path: a clean twin could otherwise overwrite the file the game really loads.
     if (reported.has(k)) { findings.push({ code: 'duplicate_path', severity: 'critical', path: k }); continue; }
     reported.set(k, { size: typeof f.size === 'number' ? f.size : NaN, sha256: typeof f.sha256 === 'string' ? f.sha256.toLowerCase() : '' });
   }
 
   // 1. Every baseline file must exist with identical size and hash.
-  const baseFiles = new Map(baseline.manifest.files.map((f) => [norm(f.path), f]));
+  const baseFiles = new Map(baseline.manifest.files.map((f) => [norm(f.path), f]).filter(([p]) => !IGNORED.test(p)));
   for (const [path, ref] of baseFiles) {
     const got = reported.get(path);
     if (!got) {
@@ -327,4 +338,4 @@ function evaluate(report, baseline, approved) {
   return { verdict, findings, mods, manifestHash };
 }
 
-module.exports = { evaluate, compareAircraft, compareStats, validStats, STATS_FORMAT, classifyUnknown, norm, canonPath, isPlainObject, STAT_TOLERANCE, SEVERITY };
+module.exports = { evaluate, compareAircraft, compareStats, validStats, STATS_FORMAT, classifyUnknown, norm, canonPath, isPlainObject, STAT_TOLERANCE, SEVERITY, IGNORED };

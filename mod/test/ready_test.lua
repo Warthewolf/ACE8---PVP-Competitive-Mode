@@ -133,5 +133,33 @@ tick()
 check(row.text == "DRAW  3 - 3", "a draw")
 Ready.reset()
 
+-- why a queue press didn't start: a rejected scan or no account (fresh answers only), until 10 s pass or the next press
+local nowMs = os.time() * 1000
+Ready.queue({ state = "rejected", at = nowMs - 600000, findings = { { path = "old" } } })
+check(Ready.phase == "off", "a stale rejection (an earlier session) is not shown")
+Ready.queue({ state = "rejected", at = nowMs, findings = { { code = "modified_file", path = "game/binaries/win64/acecombat8.exe" }, { path = "x" } } })
+check(Ready.phase == "notice" and last()[1] == "SCAN FAILED" and last()[2]:find("acecombat8.exe (+1 more)", 1, true), "a rejected scan names the file")
+Ready.queue({ state = "rejected", at = nowMs, findings = {} })
+check(Ready.phase == "notice", "the same answer is shown once")
+Ready.queue({ state = "scanning", at = nowMs + 1 })
+check(Ready.phase == "searching", "a new press goes straight to searching")
+Ready.queue({ state = "signedout", at = nowMs + 2, message = "No RVNG account on this PC yet." })
+check(Ready.phase == "notice" and last()[1] == "NO ACCOUNT" and last()[2]:find("No RVNG account", 1, true), "no account")
+Ready.noticeUntil = 0
+tick()
+check(Ready.phase == "off", "the notice goes after 10 s")
+
+-- 0.5.2 (2026-11-28, the first two-PC match): matched while searching, before Ready.begin brings the opponent's name
+-- (~4 s): the step named a nil opponent and the tick stopped with an error every second
+Ready.reset()
+Ready.phase, Ready.opponent = "searching", nil
+L.state = 1
+local shown = #texts
+local okStep, errStep = pcall(Ready.step)
+check(okStep, "a step before the opponent's name is known: no error (" .. tostring(errStep) .. ")")
+check(#texts == shown and Ready.phase == "searching", "searching is left to Ready.queue: the step shows nothing")
+Ready.begin("Pixy")
+check(Ready.opponent == "Pixy", "the name from Ready.begin replaces the stand-in")
+
 print = _print
 print("all ready-up checks passed")

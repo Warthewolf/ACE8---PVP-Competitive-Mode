@@ -94,12 +94,30 @@ local function mainMenuAddr()
   end
   return any
 end
+-- the main menu on screen now (in the viewport): only then is a put-off start tried again
+local function menuOnScreen()
+  local ok, tops = pcall(FindAllOf, "WBP_Menu_MainTop_000_C")
+  for _, t in ipairs(ok and type(tops) == "table" and tops or {}) do
+    if valid(t) then
+      local okV, inVp = pcall(function() return t:IsInViewport() end)
+      if okV and inVp then return true end
+    end
+  end
+  return false
+end
 
 -- a match was found and the link to the opponent started (main.lua, after Ready.begin): into the hangar
 function Hangar.start()
   if not Hangar.enabled or type(rawget(_G, "RVNG_HangarGo")) ~= "function" then return false end
   local a = mainMenuAddr()
-  if not a then log("no main menu on screen: the hangar can't be opened"); return false end
+  if not a then
+    -- (0.5.4) a match found before the main menu is up (a rejoin while the game boots: 2026-11-28, both PCs went
+    -- through the menu's ready-up instead of the hangar): opened once the menu is on screen (Hangar.step)
+    if not Hangar.retryStart then log("no main menu on screen yet: the hangar opens once it is") end
+    Hangar.retryStart = true
+    return false
+  end
+  Hangar.retryStart = false
   if Hangar.onStart then pcall(Hangar.onStart) end   -- (the pages step aside: rvng_pages.lua)
   Ready.needSortie = true
   if native("RVNG_HangarGo", a) ~= 1 then
@@ -109,6 +127,7 @@ function Hangar.start()
   end
   Hangar.phase, Hangar.t, Hangar.walkPresses, Hangar.seenPeer, Hangar.scanned = "travel", os.time(), 0, 0, false
   Hangar.walkPage, Hangar.walkPressed, Hangar.loBase = nil, nil, nil
+  Hangar.peerPlane, Hangar.peerSkin, Hangar.showPending, Hangar.searches = nil, nil, false, 0
   Hangar.presses = native("RVNG_HgInfo", 2) or 0
   Hangar.W = {}
   log("into the hangar (the opponent: " .. ascii(Ready.opponent) .. ")")
@@ -138,21 +157,48 @@ function Hangar.leave(why)
 end
 
 -- ---- STANDBY's texts -------------------------------------------------------------------------------------------------
--- The page's own LiveLocalizeTextBlocks, found by their stock texts once and kept: the READY UP row (SELECT WINGMEN
--- AIRCRAFT), the SORTIE row, the description line, and the FLIGHT panel's wingman name (Mission014's BAXTER)
+-- The page's own LiveLocalizeTextBlocks, found by their stock texts: the READY UP row (SELECT WINGMEN AIRCRAFT), the
+-- SORTIE row, the description line, and the FLIGHT panel's wingman name (Mission014's BAXTER).
+-- Kept only while their STANDBY page is the active page (0.5.2). Leaving STANDBY (the aircraft page, B) destroys the
+-- page and coming back builds a new one; the kept wrappers of the old page were still written to every frame, and once
+-- the game freed it, IsValid on one read freed memory inside UE4SS: the game crashed (2026-11-28 22:33, the first
+-- two-PC lobby: STANDBY -> aircraft -> STANDBY -> aircraft). So nothing here touches a widget unless STANDBY is the
+-- active page and the widget was found on that very page (its outers lead to it).
 local STOCK = { ready = "SELECT WINGMEN AIRCRAFT", sortie = "SORTIE", wingman = "BAXTER" }
-local function findTexts()
-  local W = Hangar.W or {}
+-- (0.5.4) The FLIGHT panel's names (this pilot's callsign, the opponent's name, plane and specials on the wingman's row)
+-- are not written for now. The game rebuilds that panel on the same STANDBY page when the wingman's spot is redrawn,
+-- and RVNG kept writing to (and reading) the rows it had found: the host's game crashed in UE4SS a few seconds after
+-- the opponent's new plane was shown (2026-11-28 23:07, the third of the night's crashes, all in UE4SS on widgets the
+-- game had freed). To come back once the panel can be written safely (from the DLL, or found again each time).
+local FLIGHT_NAMES = false
+local function onPage(o, page)
+  local cur = o
+  for _ = 1, 8 do                                  -- text block -> widget tree -> (row widget -> its tree ->) the page
+    local ok, outer = pcall(function() return cur:GetOuter() end)
+    if not ok or outer == nil then return false end
+    local a = addrOf(outer)
+    if a == nil or a == 0 then return false end
+    if a == page then return true end
+    cur = outer
+  end
+  return false
+end
+local function findTexts(page)
+  local old = Hangar.W
+  if old and old.page == page and old.ready and old.sortie then return true end
+  -- (a new STANDBY page: nothing of the old one is kept but the texts RVNG wrote, to recognise its rows by)
+  local W = { page = page, readyText = old and old.readyText, sortieText = old and old.sortieText, oppText = old and old.oppText }
   Hangar.W = W
-  if valid(W.ready) and valid(W.sortie) and valid(W.help) then return true end
   local ok, all = pcall(FindAllOf, "LiveLocalizeTextBlock")
   if not ok or type(all) ~= "table" then return false end
   local lines, order = {}, {}
   for _, o in ipairs(all) do
     local okN, n = pcall(function() return o:GetFullName() end)
-    if okN and type(n) == "string" and n:find("WBP_Menu_Hangar_StandbySetting_000_C", 1, true) and valid(o) then
+    if okN and type(n) == "string" and n:find("WBP_Menu_Hangar_StandbySetting_000_C", 1, true) and valid(o) and onPage(o, page) then
       local t = textOf(o) or ""
-      order[#order + 1] = { o = o, t = t }
+      -- (0.5.4) its widget tree's number: the order the page built its texts in (UE4SS's search lists them in another
+      -- order on a rebuilt STANDBY, so the FLIGHT panel's rows weren't lined up there: 2026-11-28, both PCs)
+      order[#order + 1] = { o = o, t = t, k = tonumber(n:match(".*WidgetTree_(%d+)%.")) or 0 }
       if t == STOCK.ready or (W.readyText and t == W.readyText) then W.ready = o
       elseif t == STOCK.sortie or (W.sortieText and t == W.sortieText) then W.sortie = o
       elseif t == STOCK.wingman or (W.oppText and t == W.oppText) then W.opp = o
@@ -161,7 +207,8 @@ local function findTexts()
     end
   end
   -- the FLIGHT panel, in its order (run of 11:09): FLIGHT, this pilot's callsign, plane, SP 1, SP 2, then the wingman's
-  -- (the opponent's spot): callsign, plane, SP 1, SP 2
+  -- (the opponent's spot): callsign, plane, SP 1, SP 2 (the page's own order: newest widget tree first, as built)
+  table.sort(order, function(x, y) return x.k > y.k end)
   for i, e in ipairs(order) do
     if e.t == "FLIGHT" and order[i + 8] and order[i + 5].o == W.opp then
       W.me = order[i + 1].o                                    -- (the game's callsign, REX: the pilot's RVNG name)
@@ -169,11 +216,15 @@ local function findTexts()
       W.theirs = { order[i + 6].o, order[i + 7].o, order[i + 8].o }
     end
   end
+  if W.ready and not W.theirs and not Hangar.flightMissLogged then
+    Hangar.flightMissLogged = true
+    log("the FLIGHT panel's rows weren't matched (" .. #order .. " text blocks on STANDBY; the wingman's " .. (W.opp and "found" or "not found") .. ")")
+  end
   if not Hangar.scanned and #lines > 0 then
     Hangar.scanned = true
     log("STANDBY's text blocks: " .. table.concat(lines, "; "))
   end
-  return valid(W.ready) and valid(W.sortie)
+  return W.ready ~= nil and W.sortie ~= nil
 end
 
 -- what STANDBY shows now: { ready row, sortie row, description, wingman name }
@@ -202,22 +253,42 @@ function Hangar.view()
 end
 function Hangar.apply()
   if Hangar.phase ~= "standby" then return end
-  if not findTexts() then return end
+  local page, name = Hangar.pageNow()
+  if not page or name ~= STANDBY then Hangar.W = Hangar.W and { readyText = Hangar.W.readyText, sortieText = Hangar.W.sortieText,
+    oppText = Hangar.W.oppText } return end      -- (off STANDBY: its widgets are going or gone; never touched again)
+  -- (0.5.3) a new STANDBY is searched for its texts only once it has been up for a few frames (the page it replaced is
+  -- still being taken down: UE4SS's search of every object is best kept away from that)
+  if Hangar.standbyPage ~= page then Hangar.standbyPage, Hangar.standbyFrame = page, Hangar.frames end
+  if not (Hangar.W and Hangar.W.page == page) and Hangar.frames - Hangar.standbyFrame < (Hangar.settleFrames or 15) then return end
+  if not findTexts(page) then return end
+  Hangar.settleFrames = nil
   local W = Hangar.W
   local ready, sortie, help, opp = Hangar.view()
   W.readyText, W.sortieText, W.oppText = ready, sortie, opp
   setText(W.ready, ready)
   setText(W.sortie, sortie)
   if W.help then setText(W.help, help) end
+  if not FLIGHT_NAMES then
+    Hangar.shown = { ready = textOf(W.ready), sortie = textOf(W.sortie), help = W.help and textOf(W.help) or nil }
+    return
+  end
   if W.opp then setText(W.opp, opp) end
   if W.me and Ready.me then setText(W.me, ascii(Ready.me)) end
   -- this pilot's plane and special weapons as its own FLIGHT row shows them go with the LOADOUT; the opponent's are
   -- written into the wingman's row
   if W.mine and valid(W.mine[1]) then
     local mine = ascii((textOf(W.mine[1]) or "") .. "|" .. (textOf(W.mine[2]) or "") .. "|" .. (textOf(W.mine[3]) or ""))
-    if mine ~= Hangar.myNames then Hangar.myNames = mine; native("RVNG_LoNames", mine) end
+    if mine ~= Hangar.myNames then
+      Hangar.myNames = mine; native("RVNG_LoNames", mine)
+      log("this pilot's plane and specials as named to the opponent: " .. mine)
+    end
   end
   local theirs = native("RVNG_LoPeerName") or ""
+  -- (0.5.3: the opponent's plane name didn't show on either PC, 2026-11-28, while the name did: logged to see which half)
+  if theirs ~= (Hangar.peerNamesSeen or "") then
+    Hangar.peerNamesSeen = theirs
+    log("the opponent's plane and specials as named: " .. ascii(theirs) .. (W.theirs and "" or " (the FLIGHT panel's wingman row not found)"))
+  end
   if W.theirs and theirs ~= "" then
     local i = 0
     for part in (theirs .. "|"):gmatch("([^|]*)|") do
@@ -231,26 +302,53 @@ function Hangar.apply()
 end
 
 -- ---- the opponent's plane ---------------------------------------------------------------------------------------------
-local function showOpponent()
+-- (0.5.3) The opponent's LOADOUT comes every 4 s. Only a different plane or paint goes to the DLL (RVNG_HgOpp: the game
+-- gets it whenever it sets the wingman's spot, on any page). Showing it at once means finding the LiveHangarManager with
+-- UE4SS's search of every object, and that search is done only on STANDBY, settled: on 2026-11-28 it ran every 4 s on
+-- every page, and right after a resent LOADOUT on the aircraft page (loading planes, the game freeing objects) it read a
+-- freed object inside UE4SS and the game crashed (the host's second visit to the aircraft page).
+local SHOW_SETTLE_S = 2
+local function showOpponent(name)
   local seq = native("RVNG_LoPeer", 0) or 0
-  if seq <= Hangar.seenPeer then return end
-  local plane, skin = native("RVNG_LoPeer", 1) or 0, native("RVNG_LoPeer", 2) or -1
-  if plane <= 0 then return end
-  Hangar.seenPeer = seq
-  local shown = native("RVNG_HgOpp", plane, skin)
+  if seq > Hangar.seenPeer then
+    local plane, skin = native("RVNG_LoPeer", 1) or 0, native("RVNG_LoPeer", 2) or -1
+    Hangar.seenPeer = seq
+    if plane > 0 and (plane ~= Hangar.peerPlane or skin ~= Hangar.peerSkin) then
+      Hangar.peerPlane, Hangar.peerSkin = plane, skin
+      Hangar.oppPlane = native("RVNG_HgOpp", plane, skin)
+      Hangar.showPending = true
+    end
+  end
+  if not Hangar.showPending or name ~= STANDBY or os.time() - (Hangar.pageAt or 0) < SHOW_SETTLE_S then return end
+  Hangar.showPending = false
+  Hangar.searches = (Hangar.searches or 0) + 1
   local ok, mgrs = pcall(FindAllOf, "LiveHangarManager")
   local done = false
   for _, m in ipairs(ok and type(mgrs) == "table" and mgrs or {}) do
     local a = addrOf(m)
-    if a and not done and native("RVNG_HangarShow", a, plane, skin) == 1 then done = true end
+    if a and not done and native("RVNG_HangarShow", a, Hangar.peerPlane, Hangar.peerSkin) == 1 then done = true end
   end
-  Hangar.oppPlane = shown
-  log(string.format("the opponent's plane %s on the wingman's spot (%s)", tostring(shown), done and "shown" or "set for the game's next refresh"))
+  -- (0.5.4) the redraw can rebuild STANDBY's widgets on the same page: nothing found before it is touched again; the
+  -- texts are found anew once the page has settled (about a second)
+  if done and Hangar.W then
+    Hangar.W = { readyText = Hangar.W.readyText, sortieText = Hangar.W.sortieText, oppText = Hangar.W.oppText }
+    Hangar.standbyPage, Hangar.standbyFrame, Hangar.settleFrames = nil, nil, 60
+  end
+  log(string.format("the opponent's plane %s on the wingman's spot (%s)", tostring(Hangar.oppPlane), done and "shown" or "set for the game's next refresh"))
 end
 
 -- ---- the tick ------------------------------------------------------------------------------------------------------
 function Hangar.step()
-  if Hangar.phase == "off" then return end
+  if Hangar.phase == "off" then
+    -- (0.5.4) the start put off for the main menu: once it is on screen (its map loaded, the menu in the viewport), and
+    -- only while this match's ready-up is still on (not after it launched, was left or ended)
+    if Hangar.retryStart then
+      if not Ready.active() or Ready.launched then Hangar.retryStart = false; return end
+      local m = native("RVNG_LastMap") or ""
+      if type(m) == "string" and m:find("PL_MainMenu", 1, true) and menuOnScreen() then Hangar.start() end
+    end
+    return
+  end
   local now = os.time()
   if Ready.phase == "left" then Hangar.leave("the opponent left") return end
   if Ready.phase == "launched" then Hangar.stop() return end
@@ -292,7 +390,7 @@ function Hangar.step()
     end
   end
   if Hangar.phase == "standby" then Hangar.loBase = changes end
-  showOpponent()
+  showOpponent(name)
   native("RVNG_HgSortie", (Ready.bothReady and Ready.phase == "ready") and 1 or 0)
   local n = native("RVNG_HgInfo", 2) or 0
   if n > Hangar.presses then

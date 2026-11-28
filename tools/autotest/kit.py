@@ -176,6 +176,8 @@ def cmd_install(a):
     cfg = SUITES[a.suite]
     with open(os.path.join(tgt, 'rvng_test.ini'), 'w', encoding='utf-8') as f:
         f.write('# written by tools/autotest/kit.py for the %s suite (test runs only)\n' % a.suite)
+        # the runtime's companion (native/companion.h) off in test runs: no network, no bridge folder made by the DLL
+        f.write('companion=0\n')
         f.write('probe=%d\ngates=block\nd2=%d\nw1=%d\nd6=%d\nd7=%d\nmission=%d\n' % (cfg.get('probe', 1), cfg['d2'], cfg['w1'],
                                                                                     cfg['d6'], cfg['d7'], a.mission))
         f.write('faction=%d\nopponent=%d\nloopback=%d\nlb_role3=%d\nhit=%d\n' % (cfg.get('faction', 0), cfg.get('opponent', 0),

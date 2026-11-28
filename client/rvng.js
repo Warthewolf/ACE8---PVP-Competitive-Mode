@@ -88,14 +88,24 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The game's version: Steam's build id of the install (steamapps/appmanifest_<appid>.acf next to common/), so both
 // PCs on the same Steam update agree with no version typed anywhere. null when the install isn't a Steam library one.
+// ACE COMBAT 8's Steam app id. steam_appid.txt next to the exe is not part of Steam's download (launch tools write
+// it): a clean install without one sent no game version at all (2026-11-28), so the game's own id is tried after it.
+const STEAM_APP_ID = '2288340';
 function steamBuild(game) {
+  const ids = [];
   try {
-    const appid = fs.readFileSync(path.join(game, 'Game', 'Binaries', 'Win64', 'steam_appid.txt'), 'utf8').trim();
-    if (!/^\d{1,10}$/.test(appid)) return null;
-    const acf = fs.readFileSync(path.join(game, '..', '..', `appmanifest_${appid}.acf`), 'utf8');
-    const m = acf.match(/"buildid"\s+"(\d{1,12})"/);
-    return m ? `steam-${m[1]}` : null;
-  } catch { return null; }
+    const t = fs.readFileSync(path.join(game, 'Game', 'Binaries', 'Win64', 'steam_appid.txt'), 'utf8').trim();
+    if (/^\d{1,10}$/.test(t)) ids.push(t);
+  } catch { /* none: the game's own id */ }
+  if (!ids.includes(STEAM_APP_ID)) ids.push(STEAM_APP_ID);
+  for (const appid of ids) {
+    try {
+      const acf = fs.readFileSync(path.join(game, '..', '..', `appmanifest_${appid}.acf`), 'utf8');
+      const m = acf.match(/"buildid"\s+"(\d{1,12})"/);
+      if (m) return `steam-${m[1]}`;
+    } catch { /* not this id */ }
+  }
+  return null;
 }
 
 function buildReport(game, opts = {}) {
@@ -454,6 +464,11 @@ async function cmdRun(a) {
   const creds = loadCreds(a);
   if (a.mode === true) throw new Error('--mode needs a value: ranked or casual');
   const bridge = createBridge({ creds, game: a.game, region: a.region, mode: a.mode, noCache: !!a['no-cache'] });
+  // The runtime (main.dll, native/companion.h) does this same work itself; while this heartbeat is fresh (under 5 s)
+  // it stays passive, so the two never answer the same file.
+  const heartbeat = () => { try { fs.writeFileSync(path.join(bridge.dir, 'companion.alive'), String(Date.now())); } catch { /* */ } };
+  heartbeat();
+  setInterval(heartbeat, 1000).unref();
   await bridge.resync('Companion connected').catch((e) => bridge.setState('idle', { message: 'Companion connected (server unreachable)', error: e.message }));
   console.log(`Bridge running in ${bridge.dir}`);
   for (;;) {

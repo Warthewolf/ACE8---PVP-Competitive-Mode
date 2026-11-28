@@ -78,7 +78,7 @@ test('friend package: build, install, uninstall', { skip: process.platform !== '
     const eacBefore = fs.statSync(path.join(friend, 'EasyAntiCheat', 'Settings.json')).mtimeMs;
     const home = path.join(tmp, 'home');
     put(home, 'Downloads/credentials.json', JSON.stringify({ server: 'https://example.test', apiKey: 'k', apiSecret: 's', playerId: 1, name: 'Wingman' }));
-    const env = { RVNG_GAME: friend, USERPROFILE: home };
+    const env = { RVNG_GAME: friend, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'AppData', 'Local') };   // (PowerShell's module cache there too)
 
     const out = ps(path.join(pkg, 'scripts', 'install.ps1'), env);
     assert.match(out, /Game build 26002268/);

@@ -49,6 +49,16 @@ test('stats: the game version is Steam\'s build id of the install', () => {
   try { assert.equal(steamBuild(none.game), null, 'no appmanifest: null'); } finally { fs.rmSync(none.root, { recursive: true, force: true }); }
   const odd = library({ appid: '../../x' });
   try { assert.equal(steamBuild(odd.game), null, 'an appid that is not a number is not followed'); } finally { fs.rmSync(odd.root, { recursive: true, force: true }); }
+  // 2026-11-28: Steam's download has no steam_appid.txt (launch tools write it): ACE COMBAT 8's own id, 2288340
+  const plain = library({ appid: '2288340', buildid: '26002268' });
+  try {
+    fs.rmSync(path.join(plain.game, 'Game', 'Binaries', 'Win64', 'steam_appid.txt'));
+    assert.equal(steamBuild(plain.game), 'steam-26002268', 'no steam_appid.txt: the game\'s own app id');
+    fs.writeFileSync(path.join(plain.game, 'Game', 'Binaries', 'Win64', 'steam_appid.txt'), '480');
+    assert.equal(steamBuild(plain.game), 'steam-26002268', 'an id without an appmanifest: the game\'s own app id');
+    fs.writeFileSync(path.join(plain.game, 'Game', 'Binaries', 'Win64', 'steam_appid.txt'), '../../x');
+    assert.equal(steamBuild(plain.game), 'steam-26002268', 'an id that is not a number: the game\'s own app id');
+  } finally { fs.rmSync(plain.root, { recursive: true, force: true }); }
 });
 
 test('stats: the report carries runtime.json\'s stats and the Steam version', () => {

@@ -104,8 +104,15 @@ function Pages.findWidgets()
   return true
 end
 -- once a second: the cached widgets still belong to the menu on screen (else found again)
+-- (0.5.3) on another map (the hangar, the match) the menu is gone or going: its widgets are dropped without a search of
+-- every object (UE4SS's FindAllOf read a freed object while the game took a page down: 2026-11-28, docs/re/HANGAR.md)
+local function offMenuMap()
+  local m = native("RVNG_LastMap")
+  return type(m) == "string" and m ~= "" and not m:find("PL_MainMenu", 1, true)
+end
 local function recheckTop()
-  if W.top and liveTop() ~= W.top then W.header, W.help, W.rows, W.top, W.orig = nil, nil, {}, nil, nil end
+  if not W.top then return end
+  if offMenuMap() or liveTop() ~= W.top then W.header, W.help, W.rows, W.top, W.orig = nil, nil, {}, nil, nil end
 end
 
 -- what the screen shows now: the header and the five rows (for the self-test)

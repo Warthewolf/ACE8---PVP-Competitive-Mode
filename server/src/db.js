@@ -224,6 +224,9 @@ const ADDED_COLUMNS = [
   ['matches', 'casual_delta_a', 'REAL'], ['matches', 'casual_delta_b', 'REAL'],
   // The two PCs' link (relay-only Steam P2P): each pilot's SteamID64, posted by their mod, shown only to the opponent.
   ['matches', 'link_a', 'TEXT'], ['matches', 'link_b', 'TEXT'],
+  // When each pilot left the match before any result (their mod: the lobby left, the link lost, or a match left open
+  // by an earlier game session found at start). Both left: the match is closed at once (service.leaveMatch).
+  ['matches', 'left_a', 'INTEGER'], ['matches', 'left_b', 'INTEGER'],
 ];
 
 const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };

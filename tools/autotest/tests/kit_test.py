@@ -58,6 +58,7 @@ left = sorted(os.listdir(MODS))
 check(left == ['ProjectRVNG', 'SkipIntro', 'mods.txt', 'shared'], 'only SkipIntro, shared and files stay; RVNG added (%s)' % left)
 ini = open(os.path.join(MODS, 'ProjectRVNG', 'rvng_test.ini')).read()
 check('probe=1' in ini and 'd2=1' in ini and 'w1=1' in ini and 'd6=1' in ini, 'dm_c settings: probe, d2, w1, d6')
+check('companion=0' in ini, "the runtime's companion is off in test runs (no network, no bridge folder)")
 main = open(os.path.join(MODS, 'ProjectRVNG', 'Scripts', 'main.lua'), encoding='utf-8').read()
 check(main.count('require("rvng_selftest")') == 1 and os.path.isfile(os.path.join(MODS, 'ProjectRVNG', 'Scripts', 'rvng_selftest.lua')),
       'the self-test is installed and required once')

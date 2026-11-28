@@ -54,6 +54,13 @@ local function setText(o, t)
   pcall(function() o:SetText(FText(t)) end)
 end
 local function findWidgets()
+  -- (0.5.3) the main menu's texts only on the main menu's map: elsewhere (the hangar, the match) they're dropped and
+  -- never touched, and nothing is searched for (UE4SS's search of every object read a freed one: 2026-11-28)
+  local m = native("RVNG_LastMap")
+  if type(m) == "string" and m ~= "" and not m:find("PL_MainMenu", 1, true) then
+    W.header, W.row, W.help = nil, nil, nil
+    return false
+  end
   if valid(W.header) and valid(W.row) and valid(W.help) then return true end
   if type(rawget(_G, "FindAllOf")) ~= "function" or rawget(_G, "FText") == nil then return false end
   local ok, all = pcall(FindAllOf, "LiveLocalizeTextBlock")
@@ -99,12 +106,28 @@ end
 function Ready.queue(s)
   local st = type(s) == "table" and s.state or nil
   if st == "queued" or st == "scanning" or st == "waiting" then
-    if Ready.phase ~= "off" and Ready.phase ~= "searching" and Ready.phase ~= "left" and Ready.phase ~= "result" then return end
+    if Ready.phase ~= "off" and Ready.phase ~= "searching" and Ready.phase ~= "left" and Ready.phase ~= "result"
+      and Ready.phase ~= "notice" then return end
     if Ready.phase ~= "searching" then Ready.phase, Ready.searchAt = "searching", os.time() end
     local t = os.time() - Ready.searchAt
     show(string.format("SEARCHING  %d:%02d", t // 60, t % 60),
       st == "queued" and string.format("Looking for an opponent (%s).  Press to cancel.", s.mode == "casual" and "casual" or "ranked")
         or "Checking the game files before queueing...  Press to cancel.", "SEARCHING")
+  elseif (st == "rejected" or st == "signedout") and type(s.at) == "number" and s.at ~= Ready.noticeAt
+      and math.abs(s.at / 1000 - os.time()) < 20
+      and (Ready.phase == "off" or Ready.phase == "searching" or Ready.phase == "notice") then
+    -- a fresh answer to a press (never a stale state.json from an earlier session): why the queue didn't start, for
+    -- 10 s or until the next press (2026-11-21: the runtime's companion writes these; before, the row just went back)
+    Ready.noticeAt, Ready.phase, Ready.noticeUntil = s.at, "notice", os.time() + 10
+    if st == "signedout" then
+      show("NO ACCOUNT", s.message or "No RVNG account on this PC yet.", "RVNG")
+    else
+      local f = type(s.findings) == "table" and s.findings[1] or nil
+      local what = type(f) == "table" and (f.path or f.name or f.code) or nil
+      local more = type(s.findings) == "table" and #s.findings > 1 and string.format(" (+%d more)", #s.findings - 1) or ""
+      show("SCAN FAILED", what and ("Not a clean install: " .. tostring(what) .. more .. ".  Fix it and press to try again.")
+        or "The game files did not pass the check.  Press to try again.", "RVNG")
+    end
   elseif Ready.phase == "searching" then
     Ready.reset()
   end
@@ -178,8 +201,16 @@ end
 
 function Ready.step()
   if Ready.phase == "left" or Ready.phase == "result" then Ready.apply() return end   -- (until the next press)
+  if Ready.phase == "notice" then
+    if os.time() >= (Ready.noticeUntil or 0) then Ready.reset() else Ready.apply() end
+    return
+  end
   if Ready.phase == "launched" then resultStep() return end
   if Ready.phase == "off" then return end
+  -- (0.5.2) searching is Ready.queue's (SEARCHING from the companion's state, each poll); the step is the ready-up's,
+  -- from Ready.begin on. Run while searching (matched, the link not started yet: ~4 s), it named a nil opponent and
+  -- the tick stopped with an error each second (2026-11-28, the first two-PC match), which had hidden that it ran.
+  if Ready.phase == "searching" then return end
   local I = function(k) return native("RVNG_ReadyInfo", k) or -1 end
   -- the launch, once agreed, is committed: the countdown runs out on this PC's clock even if the link drops now
   local launchLeft = I(6)

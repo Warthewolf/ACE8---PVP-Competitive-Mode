@@ -465,15 +465,25 @@ Menu.onPick = function() Pages.openMultiplayer() end
 Pages.onQueue = function(mode) requestQueue(mode) end
 Pages.onCancel = function() writeJson("request.json", { action = "cancel" }) end
 Hangar.onStart = function() Pages.stepAside() end      -- (the main menu goes with the travel into the hangar)
+-- (0.5.4) leaving a match before its result: the companion tells the server (POST /api/matches/:id/leave), which closes
+-- the match at once when both pilots have left (the user, 2026-11-28); this game never acts on that match again
+local function leaveMatch()
+  local id = state.link and state.link.matchId
+  if id then state.doneMatchId = id end
+  writeJson("request.json", id and { action = "leave", matchId = id } or { action = "cancel" })
+end
 Hangar.onLeave = function()                            -- (LEAVE THE HANGAR / QUIT MISSION / the opponent gone)
   Ready.reset()
   Pages.backFromHangar()                               -- (back on MULTIPLAYER, ready to queue again)
   if type(rawget(_G, "RVNG_LinkStop")) == "function" then RVNG_LinkStop() end
-  writeJson("request.json", { action = "cancel" })
+  leaveMatch()
 end
 Pages.onLeave = function()                             -- (leaving the lobby after a match was found: the link ends)
   if type(rawget(_G, "RVNG_LinkStop")) == "function" then RVNG_LinkStop() end
-  writeJson("request.json", { action = "cancel" })
+  leaveMatch()
+end
+Ready.onEnd = function(phase)                          -- (the menu's ready-up: the opponent gone before the launch)
+  if phase == "left" then leaveMatch() end
 end
 -- both pilots ready: both PCs launch into the match at the agreed time
 Ready.onLaunch = function()

@@ -381,9 +381,39 @@ function leaveQueue(db, player) {
   db.prepare('DELETE FROM queue WHERE player_id = ?').run(player.id);
 }
 
+// (a match this pilot left is not theirs any more: they can queue again, and their game never rejoins it)
 function openMatchFor(db, playerId) {
-  return db.prepare(`SELECT * FROM matches WHERE (player_a = ? OR player_b = ?)
+  return db.prepare(`SELECT * FROM matches WHERE ((player_a = ? AND left_a IS NULL) OR (player_b = ? AND left_b IS NULL))
     AND state IN ('pending', 'live', 'awaiting_reports') ORDER BY created_at DESC LIMIT 1`).get(playerId, playerId);
+}
+
+// A pilot left a match before its result (the mod: the lobby left, the link to the opponent lost before the launch, or a
+// match an earlier game session left open, found when the game starts). Once both pilots have left and neither sent a
+// log, nothing can finish it: closed at once (the user, 2026-11-28: "make it so that the server closes a match if both
+// players have left"), void like a room nobody played in; an event game goes to an admin instead, as the sweep does
+// (voiding it would hand the series a rematch). With one pilot left the match stays for the other, whose mod leaves too
+// once the link is gone; the sweep still closes what nobody leaves. Once a log is in, leaving changes nothing: the
+// result is settled by the logs.
+function leaveMatch(db, player, matchId) {
+  return tx(db, () => {
+    const m = db.prepare('SELECT * FROM matches WHERE id = ?').get(String(matchId));
+    if (!m) throw new HttpError(404, 'match not found');
+    const side = m.player_a === player.id ? 'a' : m.player_b === player.id ? 'b' : null;
+    if (!side) throw new HttpError(403, 'not a player of this match');
+    const reported = db.prepare('SELECT 1 FROM match_reports WHERE match_id = ? LIMIT 1').get(m.id);
+    if ((m.state === 'pending' || m.state === 'live') && !reported) {
+      const t = now();
+      if (side === 'a') db.prepare('UPDATE matches SET left_a = COALESCE(left_a, ?) WHERE id = ?').run(t, m.id);
+      else db.prepare('UPDATE matches SET left_b = COALESCE(left_b, ?) WHERE id = ?').run(t, m.id);
+      const after = db.prepare('SELECT left_a, left_b FROM matches WHERE id = ?').get(m.id);
+      if (after.left_a != null && after.left_b != null) {
+        const flags = [...json(m.flags, []), { code: 'both_left' }];
+        db.prepare("UPDATE matches SET state = ?, flags = ? WHERE id = ? AND state IN ('pending', 'live')")
+          .run(m.series_id ? 'disputed' : 'void', JSON.stringify(flags), m.id);
+      }
+    }
+    return getMatch(db, m.id, player.id);
+  });
 }
 
 function queueStatus(db, player) {
@@ -1152,7 +1182,7 @@ module.exports = {
   fileReport, listReports, closeReport, lapseCooldown, PENDING_MESSAGE,
   deletePlayer, updateProfile, uploadPhoto, deletePhoto, photoFile, pendingPhotos, reviewPhoto, clearProfile, photoMime, BIO_MAX, PHOTO_MAX_BYTES,
   submitIntegrity, joinQueue, leaveQueue, queueStatus, runMatchmaker,
-  getMatch, setLobby, setLink, submitReport, resolveDispute, sweepStaleMatches, recentMatches,
+  getMatch, setLobby, setLink, leaveMatch, submitReport, resolveDispute, sweepStaleMatches, recentMatches,
   putBaseline, listBaselines, setBaselineActive, addApprovedMods, listApprovedMods, removeApprovedMod, retireMods, capFindings,
   setPlayerStatus, integrityLog, stats, adminMatch,
 };

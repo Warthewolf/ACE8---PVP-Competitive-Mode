@@ -48,6 +48,12 @@ test('mod: the ready-up screen (rvng_ready.lua)', { skip: !lua && 'no Lua 5.4 in
   assert.match(r.stdout, /all ready-up checks passed/);
 });
 
+test('mod: the hangar lobby\'s STANDBY texts never outlive their page (rvng_hangar.lua)', { skip: !lua && 'no Lua 5.4 interpreter' }, () => {
+  const r = spawnSync(lua, [path.join(__dirname, '../../mod/test/hangar_test.lua')], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /hangar_test: STANDBY texts only on the active STANDBY page/);
+});
+
 test("mod: RVNG's menu pages (rvng_pages.lua)", { skip: !lua && 'no Lua 5.4 interpreter' }, () => {
   const r = spawnSync(lua, [path.join(__dirname, '../../mod/test/pages_test.lua')], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);

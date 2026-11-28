@@ -152,6 +152,7 @@ function createApp({ db = openDb(config.dbPath) } = {}) {
   app.post('/api/matches/:id/lobby', player, wrap((req) => svc.setLobby(db, req.player, req.params.id, (req.body || {}).lobbyCode)));
   app.post('/api/matches/:id/link', player, wrap((req) => svc.setLink(db, req.player, req.params.id, (req.body || {}).steamId)));
   app.post('/api/matches/:id/report', player, wrap((req) => svc.submitReport(db, req.player, req.params.id, req.body)));
+  app.post('/api/matches/:id/leave', player, wrap((req) => svc.leaveMatch(db, req.player, req.params.id)));
   app.post('/api/tournaments/:id/register', player, wrap((req) => {
     tournaments.register(db, id(req.params.id), req.player);
     return tournaments.get(db, id(req.params.id));

@@ -129,7 +129,14 @@ static void TestSettings(void)
           L"switches read; gates=observe is ignored (always block)");
     CHECK(g_cfg.mission == 160020 && g_cfg.f3c == -5 && g_cfg.fullEvery == 1, L"numbers read (full_every at least 1)");
     CHECK(g_cfg.d7 == 1, L"d7 read");
+    CHECK(!g_cpDisabled, L"the companion is on without a companion= line");
     g_cfg.d7 = 0;
+    static const char off[] = "companion=0\n";
+    h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    WriteFile(h, off, sizeof(off) - 1, &put, NULL); CloseHandle(h);
+    ReadSettings();
+    CHECK(g_cpDisabled, L"companion=0 turns the runtime's companion off (the kit's test runs)");
+    g_cpDisabled = 0;
 }
 
 /* ---- 5. watch, F6, W1, gates, transition ----------------------------------- */

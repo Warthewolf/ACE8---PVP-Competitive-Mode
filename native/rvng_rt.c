@@ -20,8 +20,8 @@
 #include "win32_min.h"
 #include "sigs.h"
 
-#define RT_VERSION    L"0.4.4"
-#define RT_VERSION_A  "0.4.4"
+#define RT_VERSION    L"0.5.4"
+#define RT_VERSION_A  "0.5.4"
 #define MOD_NAME      L"ProjectRVNG"
 #define PATH_CAP      1024
 #define EXPORT        __declspec(dllexport)
@@ -115,7 +115,9 @@ static void Log(const wchar_t* fmt, ...)
     static wchar_t wide[1024];
     static char    utf8[1024 * 3 + 32];
     if (g_log == INVALID_HANDLE_VALUE) return;
-    while (__sync_lock_test_and_set(&g_logLock, 1)) Sleep(0);
+    /* (0.5.0) Sleep(0) only yields to threads of the same priority: after a few tries Sleep(1), so a holder of lower
+     * priority (the companion's background thread) runs and lets go, and the game thread never spins on it */
+    for (int spins = 0; __sync_lock_test_and_set(&g_logLock, 1); ++spins) Sleep(spins < 8 ? 0 : 1);
     uint16_t st[8];
     GetLocalTime(st);
     wchar_t stamp[16], *s = stamp;
@@ -180,7 +182,9 @@ static struct {
  * away from the deathmatch's map disarms it 8 s later (MatchDisarm, from the always-on tick): the settings above again.
  * LIVE(): a match hook does RVNG's work (the test logger, or an armed match); otherwise it only passes the call on. */
 static volatile int32_t g_matchOn;
-static __typeof__(g_cfg) g_cfgIdle;      /* the settings before the match was armed */
+static int g_cpDisabled;   /* rvng_test.ini companion=0 (the autotest kit): the companion thread never starts: no bridge
+                            * folder made, no network, whatever credentials.json the install has (companion.h) */
+static __typeof__(g_cfg) g_cfgIdle;     /* the settings before the match was armed */
 static int g_matchCore, g_matchGuest;    /* (Worker) the match hooks all in; the guest's D3/D4 hooks in */
 #define LIVE() (g_cfg.probe || g_matchOn)
 
@@ -228,6 +232,7 @@ static void ReadSettings(void)
             while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t' || ve[-1] == '\r')) --ve;
             size_t kn = (size_t)(ke - k), vn = (size_t)(ve - v);
             if (KeyIs(k, kn, "probe")) g_cfg.probe = ParseInt(v, vn) != 0;
+            else if (KeyIs(k, kn, "companion")) g_cpDisabled = ParseInt(v, vn) == 0;
             else if (KeyIs(k, kn, "d2")) g_cfg.d2 = ParseInt(v, vn) != 0;
             else if (KeyIs(k, kn, "w1")) g_cfg.w1 = ParseInt(v, vn) != 0;
             else if (KeyIs(k, kn, "d6")) g_cfg.d6 = ParseInt(v, vn) != 0;
@@ -334,6 +339,8 @@ static int W32(void* base, size_t off, int32_t v)
 #include "netlog.h"      /* (D9, test only: netlog=1) */
 #include "eoswall.h"     /* (D9, every install since 2026-11-19: the EOS SDK's outside calls refused) */
 #include "link.h"        /* the two PCs' link: Steam ISteamNetworkingMessages, relay-only (2026-11-19) */
+#define CP_BUSY() (g_matchOn != 0)   /* (the companion pauses its file hashing while a match is armed) */
+#include "companion.h"   /* the companion app's work: the bridge files, signed HTTPS, the file scan (2026-11-21) */
 
 /* ---- game image and code scan ------------------------------------------- */
 typedef struct { uint8_t* start; size_t len; uint32_t ch; } Section;
@@ -3910,6 +3917,8 @@ EXPORT void* start_mod(void)
         EwStart();                          /* (D9's EOS part, every install; before the EOS SDK loads, about 2 s later) */
         HANDLE th = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
         if (th) CloseHandle(th); else Log(L"could not start the install thread");
+        if (g_cpDisabled) Log(L"companion: off (rvng_test.ini companion=0)");
+        else CpStart(g_modRoot);            /* (signs in once bridge\credentials.json is there) */
     }
     return mod;
 }

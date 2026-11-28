@@ -19,8 +19,10 @@ const DEFAULT_EXCLUDES = [
 // File types the game or a loader can load are always reported, whatever folder they are in.
 const NEVER_EXCLUDE = /\.(pak|ucas|utoc|sig|dll|asi|exe|lua|py|js)$/i;
 // Never read at all, not even listed: the anti-cheat's folder and the protected launcher at the install root. RVNG
-// doesn't touch, analyse or bypass them (the project's rule), and a scan that hashed them would read them.
-const NEVER_READ = /^(easyanticheat|start_protected_game\.exe)$/i;
+// doesn't touch, analyse or bypass them (the project's rule), and a scan that hashed them would read them. Also
+// ACZero at the root: another game's mod setup some players keep in this folder, nothing ACE COMBAT 8 loads (the
+// user, 2026-11-28: "this mod does NOT need to read the aczero files"; the server skips it too).
+const NEVER_READ = /^(easyanticheat|start_protected_game\.exe|aczero)$/i;
 
 function walk(root, rel = '', out = []) {
   for (const ent of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
