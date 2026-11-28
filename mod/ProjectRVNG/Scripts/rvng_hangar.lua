@@ -128,6 +128,7 @@ function Hangar.start()
   Hangar.phase, Hangar.t, Hangar.walkPresses, Hangar.seenPeer, Hangar.scanned = "travel", os.time(), 0, 0, false
   Hangar.walkPage, Hangar.walkPressed, Hangar.loBase = nil, nil, nil
   Hangar.peerPlane, Hangar.peerSkin, Hangar.showPending, Hangar.searches = nil, nil, false, 0
+  Hangar.textWanted, Hangar.textSearches, Hangar.textMisses, Hangar.missAt = 0, 0, 0, nil
   Hangar.presses = native("RVNG_HgInfo", 2) or 0
   Hangar.W = {}
   log("into the hangar (the opponent: " .. ascii(Ready.opponent) .. ")")
@@ -135,8 +136,13 @@ function Hangar.start()
 end
 
 -- the launch (main.lua's Ready.onLaunch, before the travel into the match): the session over
+local function searchesLine()
+  return string.format("STANDBY's text searches: %d run (%d found nothing), %d frames wanted one; the opponent's spot shown %d time(s)",
+    Hangar.textSearches or 0, Hangar.textMisses or 0, Hangar.textWanted or 0, Hangar.searches or 0)
+end
 function Hangar.stop()
   if Hangar.phase == "off" then return end
+  log(searchesLine())
   native("RVNG_HgSortie", 0)
   native("RVNG_HangarEnd")
   Ready.needSortie = false
@@ -147,6 +153,7 @@ end
 -- leave the lobby: back to the main menu (LEAVE THE HANGAR, QUIT MISSION, or the opponent gone)
 function Hangar.leave(why)
   if Hangar.phase == "off" then return end
+  log(searchesLine())
   local a = Hangar.pageNow()
   native("RVNG_HgLeave", a or 0)
   native("RVNG_HgSortie", 0)
@@ -165,6 +172,14 @@ end
 -- two-PC lobby: STANDBY -> aircraft -> STANDBY -> aircraft). So nothing here touches a widget unless STANDBY is the
 -- active page and the widget was found on that very page (its outers lead to it).
 local STOCK = { ready = "SELECT WINGMEN AIRCRAFT", sortie = "SORTIE", wingman = "BAXTER" }
+-- (0.5.6) the same rows by their TextID (LiveLocalizeTextBlock's localisation key: the same in every language; read
+-- off STANDBY in game, 2026-11-29 02:2x). The English texts stay as the fallback.
+local KEY = { ready = "HangarSquadronMenu_Select_WingmanAircraft", sortie = "HangarConfirmation_Select_Sortie",
+              wingman = "HangarSelectaircraftTitle_Name_Wingman1", flight = "HangarAircraftCaption_Name_Squadron" }
+local function keyOf(o)
+  local ok, id = pcall(function() local v = o.TextID; return v and v:ToString() or nil end)
+  return ok and type(id) == "string" and id or nil
+end
 -- (0.5.4) The FLIGHT panel's names (this pilot's callsign, the opponent's name, plane and specials on the wingman's row)
 -- are not written for now. The game rebuilds that panel on the same STANDBY page when the wingman's spot is redrawn,
 -- and RVNG kept writing to (and reading) the rows it had found: the host's game crashed in UE4SS a few seconds after
@@ -185,9 +200,17 @@ local function onPage(o, page)
   end
   return false
 end
+-- (0.5.6) Hangar.apply runs every frame on STANDBY, and a search that found nothing (the page still building, a redraw)
+-- was run again the next frame: UE4SS's search of every text block, each one's outer chain climbed, frame after frame.
+-- After a search that found nothing the next one on that page waits SEARCH_GAP frames (a new page is searched once settled); both counted (the frames that wanted one, the
+-- searches run) and logged when the session ends, so a run shows it.
+local SEARCH_GAP = 30
 local function findTexts(page)
   local old = Hangar.W
   if old and old.page == page and old.ready and old.sortie then return true end
+  Hangar.textWanted = (Hangar.textWanted or 0) + 1
+  if Hangar.missAt and Hangar.missPage == page and Hangar.frames - Hangar.missAt < SEARCH_GAP then return false end
+  Hangar.textSearches = (Hangar.textSearches or 0) + 1
   -- (a new STANDBY page: nothing of the old one is kept but the texts RVNG wrote, to recognise its rows by)
   local W = { page = page, readyText = old and old.readyText, sortieText = old and old.sortieText, oppText = old and old.oppText }
   Hangar.W = W
@@ -198,21 +221,27 @@ local function findTexts(page)
     local okN, n = pcall(function() return o:GetFullName() end)
     if okN and type(n) == "string" and n:find("WBP_Menu_Hangar_StandbySetting_000_C", 1, true) and valid(o) and onPage(o, page) then
       local t = textOf(o) or ""
+      local id = keyOf(o)
       -- (0.5.4) its widget tree's number: the order the page built its texts in (UE4SS's search lists them in another
       -- order on a rebuilt STANDBY, so the FLIGHT panel's rows weren't lined up there: 2026-11-28, both PCs)
-      order[#order + 1] = { o = o, t = t, k = tonumber(n:match(".*WidgetTree_(%d+)%.")) or 0 }
-      if t == STOCK.ready or (W.readyText and t == W.readyText) then W.ready = o
-      elseif t == STOCK.sortie or (W.sortieText and t == W.sortieText) then W.sortie = o
-      elseif t == STOCK.wingman or (W.oppText and t == W.oppText) then W.opp = o
+      order[#order + 1] = { o = o, t = t, id = id, k = tonumber(n:match(".*WidgetTree_(%d+)%.")) or 0 }
+      if id == KEY.ready or t == STOCK.ready or (W.readyText and t == W.readyText) then W.ready = o
+      elseif id == KEY.sortie or t == STOCK.sortie or (W.sortieText and t == W.sortieText) then W.sortie = o
+      elseif id == KEY.wingman or t == STOCK.wingman or (W.oppText and t == W.oppText) then W.opp = o
       elseif n:find("HelpText", 1, true) and n:find("Text_Body", 1, true) then W.help = o end
-      if not Hangar.scanned then lines[#lines + 1] = (n:match("([^%.]+%.[^%.]+)$") or n) .. " = \"" .. ascii(t) .. "\"" end
+      if not Hangar.scanned then
+        -- (0.5.6) with each block's TextID (LiveLocalizeTextBlock's localisation key, FString): the rows are matched by
+        -- their English text, which a game in another language doesn't show
+        lines[#lines + 1] = (n:match("([^%.]+%.[^%.]+)$") or n) .. " = \"" .. ascii(t) .. "\"" ..
+          ((id and id ~= "") and (" [" .. ascii(id) .. "]") or "")
+      end
     end
   end
   -- the FLIGHT panel, in its order (run of 11:09): FLIGHT, this pilot's callsign, plane, SP 1, SP 2, then the wingman's
   -- (the opponent's spot): callsign, plane, SP 1, SP 2 (the page's own order: newest widget tree first, as built)
   table.sort(order, function(x, y) return x.k > y.k end)
   for i, e in ipairs(order) do
-    if e.t == "FLIGHT" and order[i + 8] and order[i + 5].o == W.opp then
+    if (e.id == KEY.flight or e.t == "FLIGHT") and order[i + 8] and order[i + 5].o == W.opp then
       W.me = order[i + 1].o                                    -- (the game's callsign, REX: the pilot's RVNG name)
       W.mine = { order[i + 2].o, order[i + 3].o, order[i + 4].o }
       W.theirs = { order[i + 6].o, order[i + 7].o, order[i + 8].o }
@@ -224,9 +253,17 @@ local function findTexts(page)
   end
   if not Hangar.scanned and #lines > 0 then
     Hangar.scanned = true
-    log("STANDBY's text blocks: " .. table.concat(lines, "; "))
+    -- (four to a line: the runtime's log cuts a line at about 1000 characters, and with the TextIDs one line lost the
+    -- rows after the FLIGHT panel, 2026-11-29 02:18)
+    for i = 1, #lines, 4 do
+      log("STANDBY's text blocks (" .. i .. "-" .. math.min(i + 3, #lines) .. " of " .. #lines .. "): " ..
+        table.concat(lines, "; ", i, math.min(i + 3, #lines)))
+    end
   end
-  return W.ready ~= nil and W.sortie ~= nil
+  local found = W.ready ~= nil and W.sortie ~= nil
+  Hangar.missAt, Hangar.missPage = not found and Hangar.frames or nil, page
+  if not found then Hangar.textMisses = (Hangar.textMisses or 0) + 1 end
+  return found
 end
 
 -- what STANDBY shows now: { ready row, sortie row, description, wingman name }

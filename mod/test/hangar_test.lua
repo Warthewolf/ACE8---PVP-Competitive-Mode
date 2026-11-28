@@ -24,14 +24,16 @@ FText = function(s) return { s = s } end
 
 -- a page and its text blocks: block -> its WidgetTree -> the page (like UE4SS, GetOuter returns a new wrapper)
 local touchesOff, useAfterFree = 0, {}
-local function newPage(addr, n)
+local function newPage(addr, n, lang)
   local page = { addr = addr, freed = false, blocks = {} }
   pageNames[addr] = STANDBY
   local function obj(a, outer) return { GetAddress = function() return a end, GetOuter = function() return outer and outer() end } end
   local pageObj = function() return obj(addr, nil) end
   local treeObj = function() return obj(addr + 1, pageObj) end
-  local function block(path, text)
+  local function block(path, text, id)
     local b = { text = text, sets = 0 }
+    -- (lang: the game's TextID on each block, an FString as UE4SS gives it)
+    if lang and id then b.TextID = { ToString = function() return id end } end
     -- (identifying a block the game lists in this very frame is safe while its page isn't freed: the search does that;
     -- reading or writing its text off its page means a kept wrapper, which is what crashed)
     local function use(what)
@@ -47,10 +49,11 @@ local function newPage(addr, n)
     page.blocks[#page.blocks + 1] = b
     return b
   end
-  page.ready = block("Row_Ready.Text_Body", "SELECT WINGMEN AIRCRAFT")
-  page.sortie = block("Row_Sortie.Text_Body", "SORTIE")
-  page.help = block("HelpText.Text_Body", "Prepare for the mission.")
-  page.opp = block("Flight.Text_Body", "BAXTER")
+  local fr = lang == "fr"                              -- (a game in French: no English text to go by)
+  page.ready = block("Row_Ready.Text_Body", fr and "SELECTION DES AILIERS" or "SELECT WINGMEN AIRCRAFT", "HangarSquadronMenu_Select_WingmanAircraft")
+  page.sortie = block("Row_Sortie.Text_Body", fr and "DECOLLAGE" or "SORTIE", "HangarConfirmation_Select_Sortie")
+  page.help = block("HelpText.Text_Body", fr and "Preparez-vous." or "Prepare for the mission.", "HangarConfirmation_Description_Sortie")
+  page.opp = block("Flight.Text_Body", fr and "BAXTER (FR)" or "BAXTER", "HangarSelectaircraftTitle_Name_Wingman1")
   return page
 end
 local alive = {}
@@ -113,8 +116,19 @@ check(touchesOff == 0, "nothing touched off its page (" .. touchesOff .. ")")
 -- 5. a STANDBY page whose blocks the scan can't tie to it (outers elsewhere) is left alone, not written
 local E = newPage(0xE000, 9); alive[#alive + 1] = E
 active = 0xF000; pageNames[0xF000] = STANDBY          -- (the active page is a STANDBY that E's blocks don't belong to)
+local textSearches = function()
+  local n = 0
+  for _, s in ipairs(searches) do if s.cls == "LiveLocalizeTextBlock" then n = n + 1 end end
+  return n
+end
+local before = textSearches()
 frame(20)
 check(E.ready.text == "SELECT WINGMEN AIRCRAFT" and #useAfterFree == 0, "blocks of another page are not written")
+-- (0.5.6) a STANDBY whose rows aren't found is not searched every frame (UE4SS's search of every text block, frame after
+-- frame: the hangar's lag?): once settled, then once every 30 frames
+frame(100)
+local n5 = textSearches() - before
+check(n5 >= 2 and n5 <= 5, "a STANDBY whose rows aren't found: searched every 30 frames, not every frame (" .. n5 .. " searches in 120 frames)")
 
 -- 6. (0.5.3) the opponent's plane: the host's crash of 2026-11-28 22:50 came right after a resent LOADOUT on the aircraft
 -- page, in the LiveHangarManager search. A LOADOUT every 4 s; the search only for a changed plane, on a settled STANDBY.
@@ -184,6 +198,15 @@ Hangar.phase, Hangar.retryStart = "off", true
 Ready.launched = true
 second()
 check(gos == 1 and not Hangar.retryStart, "a launched match: never")
+
+-- 8. (0.5.6) a game in another language: the rows found by their TextID (the English texts aren't there)
+Hangar.phase, Hangar.W, Hangar.standbyPage, Hangar.settleFrames = "standby", {}, nil, nil
+Ready.launched, Ready.phase = false, "ready"
+local Fp = newPage(0xF800, 30, "fr"); alive[#alive + 1] = Fp
+active = Fp.addr
+frame(40)
+check(Fp.ready.text == "READY UP (0/2)" and Fp.sortie.text == "SORTIE (LOCKED 0/2)" and Fp.opp.text == "Talos_1",
+  "a French STANDBY: the lobby written by the rows' TextIDs (" .. Fp.ready.text .. " / " .. Fp.sortie.text .. " / " .. Fp.opp.text .. ")")
 
 print = _print
 print("hangar_test: STANDBY texts only on the active STANDBY page; no widget used after its page is gone")

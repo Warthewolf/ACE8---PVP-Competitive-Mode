@@ -1603,6 +1603,23 @@ static void WireTickPair(void)
 {
     if (g_cfg.wire != 1 || !g_wireOn) return;
     g_lpB.localReady = g_lpA.localReady;                          /* (the stand-in peer readies with this PC) */
+    /* (0.5.6) both ends tick on the game thread: a game stall (a hangar page load under memory pressure: 11 s and 25 s,
+     * 2026-11-29 00:55 and 02:08) stops both, and neither can have sent anything. Not the opponent's silence: the pair's
+     * last-heard times move on by the stall. (The real link pings from its own thread and never sees one.) */
+    static uint64_t lastPairMs;
+    uint64_t nowMs = GetTickCount64();
+    if (lastPairMs && nowMs - lastPairMs > 2000 && !g_wireCut) {
+        uint64_t gapUs = (nowMs - lastPairMs) * 1000ull;
+        Link* ends[2] = { &g_lpA, &g_lpB };
+        for (int i = 0; i < 2; ++i) {                             /* (never past the link's now: unsigned, a heard time in the
+                                                                   * future reads as a loss; 02:13 run) */
+            uint64_t now = ends[i]->io.now(ends[i]->io.ctx);
+            ends[i]->lastRecvUs = ends[i]->lastRecvUs + gapUs > now ? now : ends[i]->lastRecvUs + gapUs;
+        }
+        Log(L"wire 1: the game thread stalled %d ms (both ends of the pair with it): not counted as the opponent's silence",
+            (int32_t)(nowMs - lastPairMs));
+    }
+    lastPairMs = nowMs;
     LinkTick(&g_lpA); LinkTick(&g_lpB);
     /* (0.5.6) sent again whenever this pilot's own loadout changes (the hangar fills its weapons after the pair is up),
      * with those weapons and parts: the copy's selector then takes them from a LOADOUT, as on two PCs */
