@@ -110,6 +110,35 @@ static int IsMenuPage(const void* p)
     return Readable(vt + VT_BASE_SLOT, 8) && (uint8_t*)vt[VT_BASE_SLOT] == g_menuBaseFn;
 }
 
+/* (0.5.7) RVNG's cover over the hangar walk (rvng_cover.lua, the user: hide the pages the walk presses through, "players
+ * might get worried"). While it is up the player's own menu presses are not the game's:
+ *   - the confirm input answers "not pressed" (the walk's presses still run their page's decide, above that). The
+ *     confirm input (0x147a79a30) reads the input manager's per-frame flags (+0x6f the button, the mouse's click on a
+ *     row) and clears nothing, so a press answered "not pressed" is simply gone: nothing fires once the cover is down;
+ *   - the cancel input (slot 0xE0, every page's) answers "not handled", the page's pending-cancel byte cleared: B / Esc
+ *     neither takes a page back under the walk nor leaves the lobby (B on the HANGAR MENU is the hangar's quit).
+ * Cursor moves still reach the pages (the walk confirms the aircraft and weapon pages where their cursor is; STANDBY
+ * shows the result and every row there is the pilot's). Lua lifts the cover at STANDBY, or when the walk is stuck; this
+ * cap lifts it if Lua never does (a Lua error), so a pilot is never left without input in the hangar. */
+#define HG_COVER_MAX_MS 150000
+static volatile int32_t g_hgCover, g_coverCancels;
+static uint64_t g_hgCoverUntil;
+static int CoverOn(void) { return g_hgCover && g_hangarOn && GetTickCount64() < g_hgCoverUntil; }
+typedef uint8_t (*CancelInFn)(uint8_t* page);
+static CancelInFn g_origCancelIn;
+static uint8_t OnCancelInput(uint8_t* page)
+{
+    if (CoverOn()) {
+        if (g_cancelPendOff > 0 && page && Writable(page + g_cancelPendOff, 1) && page[g_cancelPendOff]) {
+            page[g_cancelPendOff] = 0;
+            int32_t n = __sync_add_and_fetch(&g_coverCancels, 1);
+            if (n <= 8) Log(L"hangar: a B / Esc under the cover held off (%d)", n);
+        }
+        return 0;
+    }
+    return g_origCancelIn(page);
+}
+
 static uint8_t OnConfirmInput(uint8_t* page)
 {
     g_activePage = page;
@@ -129,6 +158,7 @@ static uint8_t OnConfirmInput(uint8_t* page)
             SelectedRow(page), (int32_t)r);
         return r;
     }
+    if (CoverOn()) return 0;                          /* (the player's own press under RVNG's cover: not the game's) */
     return g_origConfirm(page);
 }
 
@@ -203,8 +233,16 @@ static void InstallHangar(uint8_t* menuBase, uint8_t* goLevel, uint8_t* goMissio
                     L"display group SetSkin (RVNG's lobby: the opponent's paint)");
     n += HookInline(hangarQuit, LENS_HANGAR_QUIT, (void*)OnHangarQuit, (void**)&g_origHangarQuit,
                     L"the hangar's quit (RVNG's lobby: B on the HANGAR MENU leaves the lobby)");
+    /* (0.5.7) the cancel input, from the main menu's vtable (every page shares the base's), only as this build has it */
+    uint8_t* cin = g_vtMain && Readable(g_vtMain + VT_CANCEL_INPUT_SLOT, 8) ? (uint8_t*)g_vtMain[VT_CANCEL_INPUT_SLOT] : NULL;
+    if (cin && !(InGame(cin) && Readable(cin, sizeof(kCancelInputHead)) && !memcmp(cin, kCancelInputHead, sizeof(kCancelInputHead)))) {
+        Log(L"hangar: the menu cancel input (%p) is not as this build's: B under the cover is left to the game", cin);
+        cin = NULL;
+    }
+    n += HookInline(cin, LENS_CANCEL_INPUT, (void*)OnCancelInput, (void**)&g_origCancelIn,
+                    L"menu cancel input (RVNG's cover over the hangar walk: B / Esc held off under it)");
     g_hangarHooks = n;
-    Log(L"hangar: GoToLevel %s, ApplyGroupDisplay %s, spec ctor %s, FMemory::Free %s, the name pool %s, the menu sound %s, rows at +%x (count +%x, stride %x); %d of 8 hooks",
+    Log(L"hangar: GoToLevel %s, ApplyGroupDisplay %s, spec ctor %s, FMemory::Free %s, the name pool %s, the menu sound %s, rows at +%x (count +%x, stride %x); %d of 9 hooks",
         g_goToLevel ? L"found" : L"MISSING", g_applyGroup ? L"found" : L"MISSING", g_specCtor ? L"found" : L"MISSING",
         g_gfree ? L"found" : L"MISSING", g_namePool ? L"found" : L"MISSING", g_menuSound ? L"found" : L"MISSING",
         (uint32_t)g_rowsOff, (uint32_t)g_rowCountOff, (uint32_t)g_rowStride, n);
@@ -301,6 +339,7 @@ static int L_HangarGo(void* lua)
         *(int32_t*)(udm + UDM_MISSION) = HANGAR_MISSION;
         udm[UDM_MODE] = HANGAR_MODE;
         g_hangarOn = 1;
+        g_hgCover = 0;
         g_group1Dg = NULL;
         g_goToLevel(w, HANGAR_LEVEL, 0);
     } else {
@@ -327,6 +366,7 @@ static int L_HangarEnd(void* lua)
     HangarRestoreUdm();
     if (g_hangarOn) Log(L"hangar test: the hangar session ended (%d mission travel(s) refused during it)", g_missionRefused);
     g_hangarOn = 0;
+    g_hgCover = 0;
     return 0;
 }
 /* RVNG_PageNow() -> the active menu page's address (0 none yet); RVNG_PageName(address) -> its class name */

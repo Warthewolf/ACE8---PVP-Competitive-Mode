@@ -1437,6 +1437,94 @@ static void TestWireGate(void)
     g_cfg.wire = wire0; g_cfg.guest = guest0; g_wireOn = 0; g_wireCut = 0; g_wireReleased = 0;
 }
 
+/* (0.5.7) RVNG's cover over the hangar walk: the player's confirm and B held off, the walk's own presses not; nothing
+ * held off outside RVNG's hangar session or past the cap */
+static uint8_t StubConfirm(void* page) { (void)page; return 1; }
+static uint8_t StubCancel(uint8_t* page) { (void)page; return 1; }
+static int g_fakeDecides;
+static uint8_t FakeDecide(void* page) { (void)page; ++g_fakeDecides; return 7; }
+static void TestCover(void)
+{
+    uint8_t* m = (uint8_t*)VirtualAlloc(NULL, 16384, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    void** vt = (void**)(m + 0x400);
+    vt[VT_DECIDE_SLOT] = (void*)FakeDecide;
+    uint8_t* page = m + 0x2000;
+    *(void***)page = vt;
+    PageFn c0 = g_origConfirm; CancelInFn k0 = g_origCancelIn; int32_t pend0 = g_cancelPendOff, on0 = g_hangarOn;
+    g_origConfirm = StubConfirm; g_origCancelIn = StubCancel; g_cancelPendOff = 0x6c4; g_hangarOn = 1;
+    g_hgCover = 0; g_coverCancels = 0; g_fakeDecides = 0;
+    CHECK(OnConfirmInput(page) == 1 && OnCancelInput(page) == 1, L"cover: down, the player's confirm and B are the game's");
+    g_hgCover = 1; g_hgCoverUntil = GetTickCount64() + 60000;
+    CHECK(CoverOn() && OnConfirmInput(page) == 0, L"cover: up, the player's confirm answers not pressed");
+    page[0x6c4] = 1;
+    CHECK(OnCancelInput(page) == 0 && page[0x6c4] == 0 && g_coverCancels == 1, L"cover: up, B answers not handled, its pending byte cleared, counted");
+    CHECK(OnCancelInput(page) == 0 && g_coverCancels == 1, L"cover: up, no B pending: nothing counted");
+    g_pressPage = page;
+    CHECK(OnConfirmInput(page) == 7 && g_fakeDecides == 1 && g_pressPage == NULL, L"cover: up, the walk's own press still runs the page's decide");
+    g_hgCoverUntil = GetTickCount64() - 1;
+    CHECK(!CoverOn() && OnConfirmInput(page) == 1 && OnCancelInput(page) == 1, L"cover: past its cap, the presses are the game's again");
+    g_hgCoverUntil = GetTickCount64() + 60000; g_hangarOn = 0;
+    CHECK(!CoverOn() && OnConfirmInput(page) == 1, L"cover: outside RVNG's hangar session nothing is held off");
+    g_origConfirm = c0; g_origCancelIn = k0; g_cancelPendOff = pend0; g_hangarOn = on0; g_hgCover = 0; g_hgCoverUntil = 0;
+    g_activePage = NULL; g_activeLogged = NULL;
+    /* the hook itself on this build's prologue (kCancelInputHead): 16 bytes moved to the trampoline whole */
+    uint8_t* x = (uint8_t*)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    memcpy(x, kCancelInputHead, sizeof(kCancelInputHead)); x[16] = 0xC3;
+    CancelInFn tr = NULL;
+    CHECK(HookInline(x, LENS_CANCEL_INPUT, (void*)OnCancelInput, (void**)&tr, L"test cancel input") && tr && x[0] == 0xFF &&
+          x[1] == 0x25 && !memcmp((const void*)tr, kCancelInputHead, sizeof(kCancelInputHead)),
+          L"cover: the cancel input's prologue (2,4,3,4,3) hooks, its 16 bytes whole in the trampoline");
+}
+
+/* (0.5.8) the host's own hits: a "not killed" hit never empties a plane (HostAgree in OnAuthApply). 2026-11-29: Kot's
+ * last gun round (5) met the copy's last 5 points: health 0, not dead, invisible to the end of the match */
+static int g_applied; static float g_appliedDmg;
+static void StubAuthApply(void* victim, void* info)
+{
+    float d; memcpy(&d, info, 4);
+    g_applied++; g_appliedDmg = d;
+    uint8_t* p = (uint8_t*)victim;
+    *(int32_t*)(p + PLANE_HP) -= (int32_t)(d * 10.0f + 0.5f);
+}
+static void TestHostAgree(void)
+{
+    uint8_t* m = (uint8_t*)VirtualAlloc(NULL, 16384, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    uint8_t* plane = m; uint8_t* other = m + 0x1800; uint8_t* info = m + 0x3000;
+    float f;
+    #define HP(p, v) (*(int32_t*)((p) + PLANE_HP) = (v))
+    #define DMG(v, k) do { f = (v); memcpy(info, &f, 4); info[0x20] = (uint8_t)(k); } while (0)
+    #define GOT() (memcpy(&f, info, 4), f)
+    HP(plane, 100); *(int32_t*)(plane + PLANE_SHIELD) = 0;                       /* (10 points) */
+    DMG(10, 0); CHECK(HostAgree(plane, info) && GOT() == 9.0f, L"host agree: not killed, exactly its 10 points: 9 applied (1 left)");
+    DMG(12, 0); CHECK(HostAgree(plane, info) && GOT() == 9.0f, L"host agree: not killed, more than it has: 9 applied");
+    DMG(9, 0);  CHECK(!HostAgree(plane, info) && GOT() == 9.0f, L"host agree: a hit it survives anyway is left alone");
+    DMG(10, 1); CHECK(!HostAgree(plane, info) && GOT() == 10.0f, L"host agree: a kill is left alone");
+    HP(plane, 10); DMG(5, 0); CHECK(HostAgree(plane, info) && GOT() == 0.0f, L"host agree: at its last point a not-killed hit does nothing");
+    HP(plane, 0); DMG(5, 0); CHECK(!HostAgree(plane, info), L"host agree: a plane already at 0 is not touched");
+    *(int32_t*)(plane + PLANE_SHIELD) = 30; HP(plane, 20); DMG(5, 0);
+    CHECK(HostAgree(plane, info) && GOT() == 4.0f, L"host agree: the shield counts (2 + 3 points: 4 applied)");
+    *(int32_t*)(plane + PLANE_SHIELD) = 0;
+
+    /* the match of 2026-11-29 through the hook: the copy at 10 points takes two 5-point rounds, both "not killed" */
+    int32_t guest0 = g_cfg.guest, lb0 = g_cfg.loopback, ready0 = g_lbReady; uint8_t *copy0 = g_lbCopy, *local0 = g_lbLocal;
+    AuthApplyFn orig0 = g_origAuthApply;
+    g_cfg.guest = 0; g_cfg.loopback = 1; g_lbReady = 1; g_lbCopy = plane; g_lbLocal = NULL; g_origAuthApply = StubAuthApply;
+    g_applied = 0; HP(plane, 100);
+    DMG(5, 0); OnAuthApply(plane, info);
+    DMG(5, 0); OnAuthApply(plane, info);
+    CHECK(g_applied == 2 && g_appliedDmg == 4.0f && *(int32_t*)(plane + PLANE_HP) == 10, L"host agree: Kot's two rounds (the second applied as 4) leave the copy 1 point, alive (was: 0, invisible)");
+    DMG(5, 1); OnAuthApply(plane, info);
+    CHECK(*(int32_t*)(plane + PLANE_HP) <= 0, L"host agree: the next hit, a kill, empties it");
+    HP(other, 50); DMG(5, 0); OnAuthApply(other, info);
+    CHECK(*(int32_t*)(other + PLANE_HP) == 0, L"host agree: another victim (not the match's planes) is the game's");
+    g_cfg.guest = 1; HP(plane, 50); DMG(5, 0); g_lbCopy = NULL; OnAuthApply(plane, info);
+    CHECK(*(int32_t*)(plane + PLANE_HP) == 0, L"host agree: the guest's own hook path is unchanged");
+    g_cfg.guest = guest0; g_cfg.loopback = lb0; g_lbReady = ready0; g_lbCopy = copy0; g_lbLocal = local0; g_origAuthApply = orig0;
+    #undef HP
+    #undef DMG
+    #undef GOT
+}
+
 void TestMain(void)
 {
     g_hModule = NULL;
@@ -1468,6 +1556,8 @@ void TestMain(void)
     TestOppName();
     TestMatchStats();
     TestDamageAgree();
+    TestCover();
+    TestHostAgree();
     T(L"rt_test: %d passed, %d failed", g_pass, g_fail);
     ExitProcess(g_fail ? 1u : 0u);
 }

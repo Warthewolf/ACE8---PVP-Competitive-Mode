@@ -272,3 +272,38 @@ synced launch → the match with the opponent's copy in the opponent's plane. Le
 - **Still open:** the hangar's "lag" (the user, 2026-11-28: "that first hangar bit is so laggy"). It isn't known yet
   whether that means the 22 s walk or frame stutter. A direct STANDBY open would skip the pages that set member 0 and the
   weapons array, so it is untried.
+
+## 5. The cover over the walk (0.5.7, 2026-11-29)
+The user: the walk pressing through the hangar's pages "might get players worried"; of the two ways offered (open
+STANDBY directly, or keep the walk and hide it) they chose the cover. `rvng_cover.lua`, `hangar.h` (CoverOn).
+- **What the pilot sees:** from the hangar's first frames to STANDBY a black screen, JOINING MATCH, "VS <opponent>", a
+  bar with a runner sweeping along it, "Preparing the hangar lobby, please wait". At STANDBY it holds 0.4 s and fades
+  out over 0.45 s. The game's own loading screen still shows during the map load before it.
+- **How it is drawn:** as Survival's HUD (its hard rule 18): `WidgetBlueprintLibrary.Create` on the stock
+  `WBP_HUD_NonGlowMessage_000` (its own parts collapsed), Image / TextBlock / CanvasPanel / ScaleBox / SizeBox made with
+  StaticConstructObject in its tree, a black Image on the root canvas (any aspect), the texts on a 3840x2160 design
+  box, `UI_FontSet_ja`, AddToViewport at ZOrder 30000, Visible (it takes the mouse).
+- **The player's presses under it:** `RVNG_HgCover(1)` from the travel request until STANDBY. The confirm input
+  (0x147a79a30) answers "not pressed" for every press but the walk's own; it reads the input manager's per-frame flags
+  (+0x6f the button, the mouse's row click) and clears nothing, so nothing fires later. The cancel input (slot 0xE0,
+  0x147a79af0, every page's, now hooked inline: `kCancelInputHead`, lens 2,4,3,4,3; 9 hangar hooks) answers "not
+  handled" and clears the page's pending-cancel byte (+0x6c4); the hangar's quit is refused too. Cursor moves still
+  reach the pages (the aircraft and weapon pages are confirmed where their cursor is; STANDBY shows the result). Native
+  cap 150 s.
+- **Lifted early** (the pilot gets the pages and the presses back, logged with the page): one page for 25 s of running
+  time (a frame counts 0.25 s at most, so game stalls don't), 100 s in all, or 3 builds without a cover on screen.
+- **The crash of 2026-11-29 13:55 (the first in-game run):** UE4SS's Lua `StaticFindObject` is NOT the engine's hash
+  lookup. It runs UE4SS's own FindObject (UE4SS+0x3f8150, "Call to FindObject with no InName is not allowed"), which walks
+  the whole object array reading names, like FindFirstOf / FindAllOf. The cover checked itself with it every frame and
+  crashed in that walk (UE4SS+0x3e3732, reading 0xffffffffffffffff) as the HANGAR MENU came up: the same place as 0.5.3's
+  FindAllOf crash. Now the cover makes no search while it is up: everything is found once a session on the main menu
+  before the travel (`Cover.prepare`, 12 searches), the base class and the font pinned in GameInstance.ReferencedObjects,
+  and the cover itself pinned there from its creation until it is taken down (its slot reused, the base class put back
+  in it), so the game can't free it under RVNG. `mod/test/cover_test.lua` fails any search during the load and frees
+  every unpinned widget off screen each frame.
+- **In game (hangar_p, one PC, 2026-11-29 13:4x-14:0x):** the cancel input hooked (exe+7A79AF0); the cover built in the
+  hangar's world and shown over the walk (screenshot hp_03_cover); with the pins the walk ran under it past the HANGAR
+  MENU. Not yet seen in game: the fade at STANDBY, a B held off under it. All three runs were cut short by this PC's
+  memory: the game alone took ~27 GB of commit loading the hangar (game-thread stalls of 2-15 s), and the gate stops it
+  below 3 GB free commit. Test runs need the test-only SkipIntro copy (with an enabled.txt) or the title page waits for
+  a key and the boot login never ends (D7 fails).

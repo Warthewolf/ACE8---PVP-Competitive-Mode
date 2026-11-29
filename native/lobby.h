@@ -132,6 +132,7 @@ static void OnDgSetPlane(uint8_t* dg, int32_t plane, void* pattern)
 }
 static void OnHangarQuit(uint8_t* page)
 {
+    if (g_hangarOn && CoverOn()) { Log(L"hangar: the hangar's quit under the cover held off"); return; }
     if (g_hangarOn) { HgTake(page, HG_LEAVE, L"B on the HANGAR MENU (the game's quit)"); return; }
     g_origHangarQuit(page);
 }
@@ -189,7 +190,8 @@ static int32_t DgPlaneNow(void)
  * 2 READY UP, 3 leave), (4) presses refused, (5) the spot set to the opponent's plane (times), (6) the opponent's plane
  * shown, (7) SORTIE open, (8) the opponent's aircraft in the match's selector (slot 1), (9) loadouts sent, (10) the plane
  * the wingman spot's display group holds now, (11) pages' sets of that spot turned into the opponent's, (12) this pilot's
- * loadout changes sent, (13) the aircraft in this pilot's last LOADOUT (the plane it flies) */
+ * loadout changes sent, (13) the aircraft in this pilot's last LOADOUT (the plane it flies), (14) the cover up (the
+ * player's menu presses held off: hangar.h CoverOn), (15) B / Esc presses held off under it */
 static int L_HgInfo(void* lua)
 {
     double v = 0;
@@ -198,7 +200,7 @@ static int L_HgInfo(void* lua)
     U.luaSetInteger(lua, k == 0 ? g_hangarHooks : k == 1 ? g_hangarOn : k == 2 ? g_hgPresses : k == 3 ? g_hgKind :
                          k == 4 ? g_hgRejects : k == 5 ? g_hgSubs : k == 6 ? g_oppPlane : k == 7 ? g_sortieOpen :
                          k == 8 ? g_oppSelPlane : k == 9 ? g_loSent : k == 10 ? DgPlaneNow() : k == 11 ? g_dgSubs : k == 12 ? g_loChanges :
-                         k == 13 ? g_loLast.aircraft : -1);
+                         k == 13 ? g_loLast.aircraft : k == 14 ? CoverOn() : k == 15 ? g_coverCancels : -1);
     return 1;
 }
 /* RVNG_HgSortie(0/1): SORTIE open (both pilots ready) */
@@ -209,6 +211,21 @@ static int L_HgSortie(void* lua)
     if ((v != 0) != (g_sortieOpen != 0)) Log(L"hangar: SORTIE %s", v != 0 ? L"open (both pilots ready)" : L"closed");
     g_sortieOpen = v != 0;
     return 0;
+}
+/* (0.5.7) RVNG_HgCover(0/1) -> 1 when on: the player's menu presses held off while RVNG's cover is up over the hangar
+ * walk (rvng_cover.lua; hangar.h OnConfirmInput / OnCancelInput). Only in RVNG's hangar session; HG_COVER_MAX_MS at most */
+static int L_HgCover(void* lua)
+{
+    double v = 0;
+    ArgNumber(lua, &v);
+    int on = v != 0 && g_hangarOn;
+    if (on != CoverOn())
+        Log(L"hangar: the cover %s", on ? L"up: the player's menu presses held off (the walk's own go on)" :
+                                         L"down: the player's menu presses are the game's again");
+    g_hgCoverUntil = on ? GetTickCount64() + HG_COVER_MAX_MS : 0;
+    g_hgCover = on;
+    U.luaSetInteger(lua, on);
+    return 1;
 }
 /* RVNG_HgOpp(aircraft, skin) -> the plane the wingman's spot shows from now on (a stock one; 0 = the game's own) */
 static int L_HgOpp(void* lua)
@@ -230,6 +247,7 @@ static int L_HgLeave(void* lua)
     uint8_t* p = ArgPtr(lua, &stop);
     int ok = g_goToLevel && IsMenuPage(p);
     g_hangarOn = 0;
+    g_hgCover = 0;
     g_sortieOpen = 0;
     HangarRestoreUdm();
     if (ok) g_goToLevel(p, HG_LEVEL_MAINMENU, 0);

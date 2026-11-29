@@ -9,7 +9,9 @@
   A match found (main.lua's onLink, after Ready.begin) starts it:
     travel   the main menu's own travel into the hangar (RVNG_HangarGo: Mission014's context, one wingman spot)
     walk     the stock pages pressed through for the pilot, each by its own decide (the DLL's confirm-input hook):
-             HANGAR MENU > START MISSION > aircraft > special weapons > squad > STANDBY, the plane as it was last set
+             HANGAR MENU > START MISSION > aircraft > special weapons > squad > STANDBY, the plane as it was last set;
+             (0.5.7) behind RVNG's "JOINING MATCH" cover (rvng_cover.lua: the user, "players might get worried"), the
+             pilot's own menu presses held off under it, down at STANDBY
     standby  STANDBY is the lobby: SORTIE, SELECT AIRCRAFT, SP WEAPON 1 / 2, READY UP (was SELECT WINGMEN AIRCRAFT),
              SELECT PARTS, LEAVE THE HANGAR. The DLL takes SORTIE / READY UP / LEAVE (lobby.h); SORTIE stays refused (the
              menu's reject sound) until both pilots are ready, then either pilot's press launches both (Ready.sortie).
@@ -22,6 +24,8 @@ local Hangar = { enabled = true, phase = "off", presses = 0, seenPeer = 0, walkP
                  frames = 0, scanned = false }
 local Tick = require("rvng_tick")
 local Ready = require("rvng_ready")
+local Cover = require("rvng_cover")
+Hangar.cover = Cover
 
 local TOP, STANDBY, SQUAD = "WBP_Menu_Hangar_Top_000_C", "WBP_Menu_Hangar_StandbySetting_000_C", "WBP_Menu_Hangar_SquadSetting_000_C"
 -- the pages the walk confirms as they are (the plane, its weapons and parts as last set)
@@ -118,6 +122,8 @@ function Hangar.start()
     return false
   end
   Hangar.retryStart = false
+  -- (0.5.7) the cover's objects found here, on the main menu before the travel: never while the hangar's pages load
+  if Hangar.coverOn ~= false then Cover.prepare() end
   if Hangar.onStart then pcall(Hangar.onStart) end   -- (the pages step aside: rvng_pages.lua)
   Ready.needSortie = true
   if native("RVNG_HangarGo", a) ~= 1 then
@@ -132,6 +138,7 @@ function Hangar.start()
   Hangar.presses = native("RVNG_HgInfo", 2) or 0
   Hangar.W = {}
   log("into the hangar (the opponent: " .. ascii(Ready.opponent) .. ")")
+  if Hangar.coverOn ~= false then Cover.begin(Ready.opponent) end
   return true
 end
 
@@ -147,6 +154,7 @@ function Hangar.stop()
   native("RVNG_HangarEnd")
   Ready.needSortie = false
   Hangar.phase = "off"
+  Cover.drop("the launch")
   log("the session over: the launch")
 end
 
@@ -159,6 +167,7 @@ function Hangar.leave(why)
   native("RVNG_HgSortie", 0)
   Ready.needSortie = false
   Hangar.phase = "off"
+  Cover.drop("leaving the hangar")
   log("leaving the hangar: " .. tostring(why))
   if Hangar.onLeave then pcall(Hangar.onLeave, why) end
 end
@@ -402,6 +411,7 @@ function Hangar.step()
     local m = native("RVNG_LastMap") or ""
     if m:find("PL_Hangar", 1, true) and name == TOP then
       Hangar.phase, Hangar.t, Hangar.lastPage, Hangar.pageAt = "walk", now, a, now
+      Cover.walking()
       log("in the hangar: walking to STANDBY")
     elseif now - Hangar.t > 90 then
       log("the hangar didn't come up within 90 s")
@@ -446,6 +456,7 @@ function Hangar.step()
     elseif kind == 3 then Hangar.leave("the pilot left the lobby") return end
   end
   if name == STANDBY and Hangar.phase == "walk" then Hangar.phase = "standby" end
+  if Hangar.phase == "standby" then Cover.finish() end
   Hangar.apply()
 end
 
@@ -456,6 +467,7 @@ Tick.add(Hangar.step)
 local WALK_SETTLE_S = 0.8
 function Hangar.walkFrame()
   local a, name = Hangar.pageNow()
+  if name == STANDBY then Cover.finish() end          -- (the cover goes on STANDBY's first frame, not the next tick)
   if not a or name == STANDBY then return end
   local t = os.clock()
   if a ~= Hangar.walkPage then Hangar.walkPage, Hangar.walkSeen, Hangar.walkPressed = a, t, nil end
@@ -473,6 +485,14 @@ end
 
 -- (RVNG's one game-thread loop, rvng_tick.lua: never a loop of its own, so no Lua runs on two threads)
 Tick.everyFrame(function()
+  if Cover.active() then
+    local ok, err = pcall(Cover.frame)
+    if not ok then
+      Hangar.coverErrors = (Hangar.coverErrors or 0) + 1
+      log("the cover's frame failed (" .. Hangar.coverErrors .. "): " .. tostring(err))
+      if Hangar.coverErrors >= 3 then Cover.drop("its frame kept failing") end
+    end
+  end
   if Hangar.phase == "walk" then Hangar.walkFrame() end
   if Hangar.phase == "standby" then Hangar.frames = Hangar.frames + 1; Hangar.apply() end
 end)

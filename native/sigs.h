@@ -707,6 +707,13 @@ static const uint8_t kSigHangarQuit[18] = {
     0x40, 0x55, 0x53, 0x56, 0x57, 0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC, 0x58, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0xF9,
 };
 #define LENS_HANGAR_QUIT "2,1,1,1,3,4,3"
+/* (0.5.7) the menu base's cancel input (slot 0xE0 of every menu page, 0x147a79af0; found through the main menu's vtable,
+ * not scanned): push rbx; sub rsp, 0x20; mov rbx, rcx; mov rcx, [rcx+0x20]; mov rax, [rcx]. Hooked inline only when its
+ * first 16 bytes are these (RVNG's cover over the hangar walk holds B / Esc off) */
+static const uint8_t kCancelInputHead[16] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x48, 0x8B, 0x49, 0x20, 0x48, 0x8B, 0x01,
+};
+#define LENS_CANCEL_INPUT "2,4,3,4,3"
 #define DG_PLANE_NOW     0x348                /* the display group's plane (int32); +0x330 a pending one */
 /* FMemory::Free 0x1417258e0, called by the remote spawn (kSigRemoteSpawn) at +0x351 after its weapons getter */
 #define REMOTE_SPAWN_FREE_CALL 0x351

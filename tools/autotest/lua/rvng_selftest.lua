@@ -1110,7 +1110,7 @@ elseif suite == "hangar_p" then
   step("the runtime's hooks", 90, function()
     local n = RVNG_Hooks()
     if n < 0 then return nil end
-    check(n == 11 and RVNG_HgInfo(0) == 8, "a normal install's 11 hooks, and the hangar lobby's 8 (idle until a match opens the hangar)",
+    check(n == 11 and RVNG_HgInfo(0) == 9, "a normal install's 11 hooks, and the hangar lobby's 9 (idle until a match opens the hangar; 0.5.7: the cancel input)",
       string.format("%d hooks, %d of the lobby's", n, RVNG_HgInfo(0)))
     return "next"
   end)
@@ -1152,10 +1152,31 @@ elseif suite == "hangar_p" then
     check(Hangar.start() == true and RVNG_HgInfo(1) == 1, "Hangar.start: the main menu's own travel into the hangar, the session up")
     return "next"
   end)
+  -- (0.5.7) the walk behind RVNG's cover (rvng_cover.lua): up in the hangar's world, the player's presses held off (a B
+  -- here: the page's own pending cancel set, as a press sets it, and the cancel input's hook clearing it), down at STANDBY
+  local Cover = Hangar.cover
+  local coverAt, coverShot, backAt, backPage, cancels0 = nil, false, nil, nil, RVNG_HgInfo(15)
   step("STANDBY reached (the walk)", 150, function(e)
+    if Cover and Cover.w and not coverAt then
+      coverAt = e
+      local _, name = Hangar.pageNow()
+      check(RVNG_HgInfo(14) == 1, "the cover up over the walk, the player's menu presses held off",
+        string.format("%d s, on %s, build %d", e, tostring(name), Cover.builds))
+    end
+    if coverAt and not coverShot and Hangar.phase == "walk" then coverShot = true; shot("cover") end
+    if coverAt and not backAt and Hangar.phase == "walk" then   -- (B once, on a walk page: never the HANGAR MENU, whose B quits)
+      local a, name = Hangar.pageNow()
+      if a and name ~= "WBP_Menu_Hangar_StandbySetting_000_C" and name ~= "WBP_Menu_Hangar_Top_000_C" and RVNG_PageBack(a) == 1 then
+        backAt, backPage = e, name
+      end
+    end
     if Hangar.phase == "standby" then
       check(true, "the hangar, then the walk to STANDBY, each page pressed by its own decide",
         string.format("%d s, %d walk presses, map %s", e, Hangar.walkPresses, tostring(RVNG_LastMap())))
+      check(coverAt ~= nil and Cover.lifted == nil, "the walk was covered all the way to STANDBY",
+        string.format("up at %s s, %d build(s), lifted: %s", tostring(coverAt), Cover and Cover.builds or -1, tostring(Cover and Cover.lifted)))
+      check(backAt ~= nil and RVNG_HgInfo(15) > cancels0, "a B under the cover held off (not taken back a page)",
+        string.format("on %s at %s s, %d held off", tostring(backPage), tostring(backAt), RVNG_HgInfo(15) - cancels0))
       return "next"
     end
     if e >= 145 then
@@ -1164,7 +1185,19 @@ elseif suite == "hangar_p" then
       return "abort"
     end
   end)
-  wait("STANDBY settles", 4)
+  step("the cover down at STANDBY", 6, function(e)
+    if Cover and Cover.state == "off" and not Cover.w and RVNG_HgInfo(14) == 0 then
+      check(true, "the cover down at STANDBY (held, faded), the presses the pilot's again", string.format("%d s", e))
+      shot("standby_uncovered")
+      return "next"
+    end
+    if e >= 5 then
+      check(false, "the cover down at STANDBY", string.format("state %s, built %s, presses held %d", tostring(Cover and Cover.state),
+        tostring(Cover and Cover.w ~= nil), RVNG_HgInfo(14)))
+      return "next"
+    end
+  end)
+  wait("STANDBY settles", 3)
   step("the lobby on STANDBY", 15, function(e)
     local s = Hangar.shown or {}
     if (not s.ready or not s.ready:find("READY UP", 1, true)) and e < 12 then return nil end
@@ -1547,7 +1580,7 @@ elseif suite == "hangar" then
   step("the runtime's hooks", 90, function()
     local n = RVNG_Hooks()
     if n < 0 then return nil end
-    check(n == 11 and RVNG_HgInfo(0) == 8, "the always-on hooks, the 8 match hooks, and the hangar's 8 (counted apart since 0.4.3)",
+    check(n == 11 and RVNG_HgInfo(0) == 9, "the always-on hooks, the 8 match hooks, and the hangar's 9 (counted apart since 0.4.3; 0.5.7: the cancel input)",
       string.format("%d hooks, %d of the hangar's", n, RVNG_HgInfo(0)))
     return "next"
   end)

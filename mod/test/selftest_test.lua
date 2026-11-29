@@ -193,7 +193,7 @@ do
   fakeGame({ hooks = 11 })
   now = 1000
   RVNG_SELFTEST_CONF = { suite = "hangar" }
-  RVNG_HgInfo = function(k) return k == 0 and 8 or 0 end
+  RVNG_HgInfo = function(k) return k == 0 and 9 or 0 end
   RVNG_ProbeOn = function() return 0 end
   RVNG_Tick = function() return now - 1000 >= 25 and 1 or 0 end
   local TOP, AC, W1, W2, PARTS, SQUAD, STANDBY = 0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 0x700

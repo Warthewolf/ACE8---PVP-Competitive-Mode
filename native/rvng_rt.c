@@ -20,8 +20,8 @@
 #include "win32_min.h"
 #include "sigs.h"
 
-#define RT_VERSION    L"0.5.6"
-#define RT_VERSION_A  "0.5.6"
+#define RT_VERSION    L"0.5.8"
+#define RT_VERSION_A  "0.5.8"
 #define MOD_NAME      L"ProjectRVNG"
 #define PATH_CAP      1024
 #define EXPORT        __declspec(dllexport)
@@ -1810,6 +1810,25 @@ static int DamageAgree(uint8_t* msg, uint8_t* plane)
     W32(msg, DMG_OFF, want);
     return 1;
 }
+/* (0.5.8) The same rule for the host's own hits, before AuthoritativeApply applies them on this PC (OnAuthApply). The
+ * game marks a hit "killed" only when its damage is MORE than what the plane has left, so a hit that leaves exactly 0
+ * is sent as "not killed" and applied in full: 2026-11-29, Kot (host) vs Alyssa, match 2: Kot's last gun round (5) met
+ * the copy's last 5 points; the guest's plane, told "not killed", lived on at 1 point (DamageAgree), while the host's
+ * copy sat at 0 health without dying, stopped following its Physics and stayed invisible for the last 77 s (no death,
+ * so no respawn). Here a "not killed" hit leaves the plane 1 point, as DamageAgree does on the guest; the next hit
+ * kills it on both PCs. info: +0 damage (float, whole points, as the message's +0x2c), +0x20 killed (the message's +0x31). */
+static volatile int32_t g_hostAgreed;
+static int HostAgree(uint8_t* plane, uint8_t* info)
+{
+    if (!plane || !info || !Readable(plane + PLANE_SHIELD, 4) || !Writable(info, 0x24)) return 0;
+    float dmg; memcpy(&dmg, info, 4);
+    if (!(dmg > 0.0f) || info[0x20]) return 0;
+    int32_t have = R32(plane, PLANE_HP) / 10 + R32(plane, PLANE_SHIELD) / 10;
+    if (have <= 0 || dmg < (float)have) return 0;
+    float want = have > 1 ? (float)(have - 1) : 0.0f;
+    memcpy(info, &want, 4);
+    return 1;
+}
 static volatile int32_t g_dmgIn, g_dmgAgreed;
 static void DamageArrived(uint8_t* msg)
 {
@@ -2206,6 +2225,18 @@ static void OnAuthApply(void* victim, void* infoP)
 {
     uint8_t* v = (uint8_t*)victim;
     uint8_t* info = (uint8_t*)infoP;
+    /* (0.5.8) the host: a "not killed" hit never empties either plane here (HostAgree) */
+    if (!g_cfg.guest && g_cfg.loopback && g_lbReady && v && (v == g_lbCopy || v == g_lbLocal)) {
+        float was, now; memcpy(&was, info, 4);
+        if (HostAgree(v, info)) {
+            memcpy(&now, info, 4);
+            int32_t n = __sync_add_and_fetch(&g_hostAgreed, 1);
+            if (n <= 30)
+                Log(L"Damage (host, %d): %s, %d damage not killed would empty it (health %d shield %d, x10): %d applied, it lives",
+                    n, v == g_lbCopy ? L"the copy" : L"this PC's plane", (int32_t)(was + 1e-5f), R32(v, PLANE_HP),
+                    R32(v, PLANE_SHIELD), (int32_t)(now + 1e-5f));
+        }
+    }
     if (!g_cfg.guest || !g_cfg.loopback || (uint8_t*)__builtin_return_address(0) != g_tdLocalRet || !g_lbReady || R8(v, 0xed8) != 2 ||
         R64(RP(v, 0xed0), 0x28) != KEY_PLANE(HOST_NUM)) {
         g_origAuthApply(victim, infoP);
@@ -3822,7 +3853,7 @@ static void RegisterLua(void* lua)
         { "RVNG_PageInfo", L_PageInfo }, { "RVNG_PageBack", L_PageBack }, { "RVNG_PageRows", L_PageRows },
         { "RVNG_PageRow", L_PageRow }, { "RVNG_UdmDump", L_UdmDump },
         /* RVNG's lobby in the hangar (lobby.h) */
-        { "RVNG_HgInfo", L_HgInfo }, { "RVNG_HgSortie", L_HgSortie }, { "RVNG_HgOpp", L_HgOpp }, { "RVNG_HgLeave", L_HgLeave },
+        { "RVNG_HgInfo", L_HgInfo }, { "RVNG_HgSortie", L_HgSortie }, { "RVNG_HgCover", L_HgCover }, { "RVNG_HgOpp", L_HgOpp }, { "RVNG_HgLeave", L_HgLeave },
         { "RVNG_LoSend", L_LoSend }, { "RVNG_LoPeer", L_LoPeer }, { "RVNG_LoNames", L_LoNames }, { "RVNG_LoPeerName", L_LoPeerNames },
         { "RVNG_WireCut", L_WireCut }, { "RVNG_StandIn", L_StandIn }, { "RVNG_PlaneWpns", L_PlaneWeapons }, { "RVNG_MatchStat", L_MatchStat }, { "RVNG_MatchEvent", L_MatchEvent },
     };

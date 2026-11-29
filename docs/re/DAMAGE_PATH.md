@@ -207,3 +207,18 @@ Notes:
 | TotalScore | 0x147d19600 | `48 89 5C 24 10 48 89 74 24 18 55 57 41 56 48 8D 6C 24 B9 48 81 EC 90 00 00 00 48 8D B1 08 0E 00 00` |
 | ProcessDamage | 0x1474aacb0 | `44 88 44 24 18 55 53 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 78 FF FF FF` |
 | IsHost | 0x1474b38d0 | `40 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 3C C8` |
+
+## D. The host's own hits that leave exactly 0 (0.5.8, 2026-11-29)
+Kot (host, 0.5.7) vs Alyssa, match 2: Kot's railgun (BP_plwp_eml_x3, special 45, 100 points) left Alyssa's real plane
+80 (of 1080) and Kot's copy of it 200 (of 1200: the two planes' health differs; open). Later two gun rounds (5 each)
+came, both sent "killed 0": the guest's plane lived on at 1 point (DamageAgree); Kot's copy went
+100 -> 50 -> 0 (x10) and sat at 0 health with no death (+0x3c2c/+0x3c2e 0), frozen at one spot for the last 77 s:
+invisible on Kot's screen, no respawn (the guest never died), and the kill never counted.
+- The game marks a hit killed only when its damage is MORE than what is left (match 1's kills: 36 > 29, 26 > 19), so a
+  hit that leaves exactly 0 is "not killed". DamageAgree (section C) covers the results arriving from the other PC; the
+  host applies its own hits to its copy through AuthoritativeApply, which nothing checked.
+- HostAgree (in OnAuthApply, host only, the match's two planes): a "not killed" hit that would empty the plane is applied
+  as (what it has - 1), as DamageAgree does on the guest; the next hit kills it on both PCs. info +0 damage (float, whole
+  points), +0x20 killed. rt_test TestHostAgree (the match's two rounds through the hook). Not yet run in game.
+- Open: the copy's health isn't the owner's (1200 vs 1080, 1160 vs 1090 in match 1): its level or parts differ from the
+  owner's plane. Life and death now agree; the bars can still differ.
