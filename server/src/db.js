@@ -79,7 +79,8 @@ CREATE TABLE IF NOT EXISTS queue (
   integrity_id  INTEGER NOT NULL REFERENCES integrity_reports(id),
   game_version  TEXT NOT NULL DEFAULT '',   -- build the player scanned clean on; only equal builds are paired
   mode          TEXT NOT NULL DEFAULT 'ranked', -- ranked | casual; the two queues never pair with each other
-  joined_at     INTEGER NOT NULL
+  joined_at     INTEGER NOT NULL,
+  seen_at       INTEGER NOT NULL DEFAULT 0  -- the pilot's game last asked its queue status (it asks every second)
 );
 
 CREATE TABLE IF NOT EXISTS matches (
@@ -205,6 +206,7 @@ CREATE INDEX IF NOT EXISTS idx_lapses_player ON lapses(player_id, at);
 const ADDED_COLUMNS = [
   ['players', 'draws', 'INTEGER NOT NULL DEFAULT 0'],
   ['queue', 'game_version', "TEXT NOT NULL DEFAULT ''"],
+  ['queue', 'seen_at', 'INTEGER NOT NULL DEFAULT 0'],
   ['matches', 'game_version', "TEXT NOT NULL DEFAULT ''"],
   ['matches', 'kills_a', 'INTEGER'], ['matches', 'deaths_a', 'INTEGER'],
   ['matches', 'kills_b', 'INTEGER'], ['matches', 'deaths_b', 'INTEGER'],

@@ -371,8 +371,9 @@ function joinQueue(db, player, { integrityToken, region, mode } = {}) {
   }
   // Casual pairs on the hidden casual rating; a pilot new to casual starts from their ranked rating.
   const rating = m === 'casual' ? (player.casual_rating ?? player.rating) : player.rating;
-  db.prepare(`INSERT OR REPLACE INTO queue (player_id, rating, region, integrity_id, game_version, mode, joined_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(player.id, rating, reg, scan.id, scan.game_version, m, now());
+  const t = now();
+  db.prepare(`INSERT OR REPLACE INTO queue (player_id, rating, region, integrity_id, game_version, mode, joined_at, seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(player.id, rating, reg, scan.id, scan.game_version, m, t, t);
   runMatchmaker(db);
   return queueStatus(db, player);
 }
@@ -421,7 +422,11 @@ function queueStatus(db, player) {
   if (m) return { state: 'matched', match: matchView(db, m, player.id) };
   // While queued, nothing about other pilots is shown: the opponent is only named once the match is created.
   const q = db.prepare('SELECT * FROM queue WHERE player_id = ?').get(player.id);
-  if (q) return { state: 'queued', mode: q.mode, waitingSec: Math.round((now() - q.joined_at) / 1000) };
+  if (q) {
+    // (the game asking is what keeps the pilot queued: runMatchmaker's queueIdleMs)
+    db.prepare('UPDATE queue SET seen_at = ? WHERE player_id = ?').run(now(), player.id);
+    return { state: 'queued', mode: q.mode, waitingSec: Math.round((now() - q.joined_at) / 1000) };
+  }
   return { state: 'idle' };
 }
 
@@ -443,7 +448,8 @@ const pairKey = (a, b) => (a < b ? `${a}:${b}` : `${b}:${a}`);
 function runMatchmaker(db, t = now()) {
   return tx(db, () => {
     const mm = config.matchmaking;
-    db.prepare('DELETE FROM queue WHERE joined_at < ?').run(t - mm.queueTimeoutMs);
+    // (on the wall clock, not t: a game's check-ins are real time; t may run ahead in the tests to widen windows)
+    db.prepare('DELETE FROM queue WHERE MAX(seen_at, joined_at) < ?').run(now() - mm.queueIdleMs);
     // Entries that stopped being eligible while queued: account flagged/banned, scan expired, build retired.
     db.prepare("DELETE FROM queue WHERE player_id IN (SELECT id FROM players WHERE status != 'active')").run();
     db.prepare('DELETE FROM queue WHERE integrity_id IN (SELECT id FROM integrity_reports WHERE expires_at IS NULL OR expires_at < ?)').run(t);

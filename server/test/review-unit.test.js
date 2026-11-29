@@ -70,7 +70,7 @@ test('upgrading a database keeps matches in play verifiable and voids exact', ()
     rep.run('m_old', 1, JSON.stringify({ self: { kills: 5, deaths: 3 } })); rep.run('m_old', 2, JSON.stringify({ self: { kills: 2, deaths: 5 } }));
     // Back to the first release's schema.
     for (const [t, c] of [['matches', 'game_version'], ['matches', 'kills_a'], ['matches', 'deaths_a'], ['matches', 'kills_b'],
-      ['matches', 'deaths_b'], ['matches', 'live_at'], ['matches', 'swept_at'], ['queue', 'game_version']]) db.exec(`ALTER TABLE ${t} DROP COLUMN ${c}`);
+      ['matches', 'deaths_b'], ['matches', 'live_at'], ['matches', 'swept_at'], ['queue', 'game_version'], ['queue', 'seen_at']]) db.exec(`ALTER TABLE ${t} DROP COLUMN ${c}`);
     db.exec(`DROP TABLE approved_mods; CREATE TABLE approved_mods (id INTEGER PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
       size INTEGER NOT NULL, sha256 TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'cosmetic', UNIQUE (path, sha256))`);
     db.close();
@@ -78,6 +78,7 @@ test('upgrading a database keeps matches in play verifiable and voids exact', ()
     db = openDb(file);
     assert.equal(db.prepare("SELECT game_version FROM matches WHERE id = 'm_live'").get().game_version, '1.0.0');
     assert.equal(db.prepare('SELECT game_version FROM queue WHERE player_id = 3').get().game_version, '1.0.0');
+    assert.equal(db.prepare('SELECT seen_at FROM queue WHERE player_id = 3').get().seen_at, 0);   // (0: the queue's own join time counts)
     const old = db.prepare("SELECT kills_a, deaths_a, kills_b, deaths_b FROM matches WHERE id = 'm_old'").get();
     assert.deepEqual({ ...old }, { kills_a: 5, deaths_a: 3, kills_b: 2, deaths_b: 5 });
 

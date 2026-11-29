@@ -98,7 +98,10 @@ module.exports = {
     baseWindow: 100, // initial allowed rating gap
     windowGrowthPerSec: 5, // widen search over time
     maxWindow: 600,
-    queueTimeoutMs: 10 * 60 * 1000,
+    // A queued pilot stays queued while their game keeps asking its status (the mod asks every second); one whose game
+    // went quiet this long (closed, crashed, offline) is taken out. (2026-11-29: a flat 10-minute limit dropped pilots
+    // who were still waiting, and their game kept showing SEARCHING.) The scan's own expiry still ends a queue.
+    queueIdleMs: 90 * 1000,
     longWaitMs: 120 * 1000, // after this, both players may be paired across regions
     regions: ['global', 'na', 'sa', 'eu', 'asia', 'oce', 'me', 'af'],
     // Casual: matched on a hidden casual rating with much looser windows; some imbalance is fine.
