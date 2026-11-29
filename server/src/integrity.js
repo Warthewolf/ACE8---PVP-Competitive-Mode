@@ -134,6 +134,13 @@ function validStats(s) {
   return true;
 }
 
+// The information manager's three row arrays are the game's working copies of the AI's weapon and durability rows:
+// empty on a fresh start, filled when a mission or match loads them, and kept afterwards. What they hold depends on
+// what that game last loaded, not on its files, so they are never compared. The DataTables they are copied from
+// (DT_NPC_Weapon, DT_NPC_WeaponDurability, DT_NPC_ExplosionDurability) are compared on their own whenever loaded.
+// (2026-11-29: two pilots' queues carried the arrays filled (57 rows; 20) against the clean install's empty ones,
+// each row read as "stat_row_added", and one account was flagged.)
+const RUNTIME_CACHES = new Set(['NpcWeaponDataTableRows', 'WeaponDurabilityDataTableRows', 'ExplosionDurabilityDataTableRows']);
 function compareStats(reported, baseline) {
   if (!validStats(reported)) {
     return [reported === undefined || reported === null
@@ -151,6 +158,7 @@ function compareStats(reported, baseline) {
   };
   for (const [table, ref] of Object.entries(baseline.groups)) {
     if (ref.missing) continue;                               // (the clean install didn't have it: nothing to compare)
+    if (RUNTIME_CACHES.has(table)) continue;                 // (what the game last loaded, not its files: below)
     const got = Object.hasOwn(reported.groups, table) ? reported.groups[table] : null;
     if (!got || got.missing) {
       // an optional table (a DataTable some modes load) is compared when both have it; a required one (the information

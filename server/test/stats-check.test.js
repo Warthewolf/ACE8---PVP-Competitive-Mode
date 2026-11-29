@@ -55,6 +55,22 @@ test('stats: an added row and a missing row', () => {
   assert.deepEqual(gone.map((x) => [x.code, x.row, x.severity]), [['stat_row_missing', '2010', 'high']]);
 });
 
+test('stats: the AI caches (filled by whatever mission the game last loaded) are never compared', () => {
+  // (2026-11-29: a pilot's arrays held 37 + 18 + 2 rows against the clean install's empty ones: 57 "added rows")
+  const ref = stats(); const s = stats();
+  for (const [g, n] of [['NpcWeaponDataTableRows', 37], ['WeaponDurabilityDataTableRows', 18], ['ExplosionDurabilityDataTableRows', 2]]) {
+    ref.groups[g] = { count: 0, digest: hex(0xcbf29ce484222325 % 0xffffffffff), entries: {} };
+    const e = {}; for (let i = 1; i <= n; i++) e[String(i).padStart(4, '0')] = hex(0x100 + i);
+    s.groups[g] = { count: n, digest: hex(0x9000 + n), entries: e };
+  }
+  assert.deepEqual(compareStats(s, ref), []);
+  delete s.groups.NpcWeaponDataTableRows;                  // (nor missing: nothing about them is a finding)
+  assert.deepEqual(compareStats(s, ref), []);
+  s.groups.PartsDataMap_.entries[9999999] = hex(0xcc);     // (a real table's added row still is)
+  s.groups.PartsDataMap_.digest = hex(0x1234);
+  assert.deepEqual(codes(compareStats(s, ref)), ['stat_row_added']);
+});
+
 test('stats: a table missing from the report, and rows that add up to a different table', () => {
   const s = stats(); delete s.groups.WeaponDataMap_;
   assert.deepEqual(codes(compareStats(s, REF)), ['stat_table_missing']);
