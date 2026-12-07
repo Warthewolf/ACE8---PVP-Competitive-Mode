@@ -6,7 +6,7 @@
  * hangar=1:
  *   - the travel from the main menu into the hangar (PL_Hangar002, level 13) with a free-mission context (Mission006,
  *     mode 2), the way the stock free mission's difficulty page goes there (GoToLevel, the page's own request);
- *   - the menu base's confirm input (slot 0xDF) hooked: the active page is the one whose tick asks it, and a press the
+ *   - the menu base's confirm input (VT_BASE_SLOT, 0xE0 since 2026-12-01) hooked: the active page is the one whose tick asks it, and a press the
  *     self-test asks for runs that page's own decide inside its own tick (posted keys don't reach an unfocused game);
  *     B / Esc through the page's own pending-cancel byte, as RVNG_MenuBack does on the main menu;
  *   - GoToMission hooked as a safety net: while RVNG's hangar session is up no campaign or free mission starts;
@@ -30,7 +30,7 @@
 #define HANGAR_MISSION  14
 #define HANGAR_LEVEL    14        /* ELiveLevelID: PL_Hangar003 */
 #define HANGAR_MODE     2
-#define VF_ROW_AT       0xF2      /* (page, int16) -> the command row (the base 0x147a7a230) */
+#define VF_ROW_AT       (0xF3 + g_vtShift)   /* (page, int16) -> the command row (0x147a94110 in the build of 2026-12-01; 0xF2 before) */
 #define HMGR_IFACE_OBJ  0x78      /* LiveHangarManager: the hangar game mode's interface (object, interface) */
 #define HMGR_IFACE      0x80
 #define WINGMAN_GROUP   1         /* the display group next to the player's (all five hangar maps have one) */
@@ -43,7 +43,7 @@ typedef void     (*ApplyGroupFn)(void* mgr, int32_t slot, void* spec, uint8_t fo
 typedef void     (*GFreeFn)(void* p);
 typedef uint8_t* (*RowAtFn)(void* page, int16_t i);
 
-static uint8_t*      g_menuBaseFn;            /* the confirm input (slot 0xDF of every menu page) */
+static uint8_t*      g_menuBaseFn;            /* the confirm input (VT_BASE_SLOT of every menu page) */
 static PageFn        g_origConfirm;
 static GoToLevelFn   g_goToLevel;
 static GoToMissionFn g_origGoMission;
@@ -115,7 +115,7 @@ static int IsMenuPage(const void* p)
  *   - the confirm input answers "not pressed" (the walk's presses still run their page's decide, above that). The
  *     confirm input (0x147a79a30) reads the input manager's per-frame flags (+0x6f the button, the mouse's click on a
  *     row) and clears nothing, so a press answered "not pressed" is simply gone: nothing fires once the cover is down;
- *   - the cancel input (slot 0xE0, every page's) answers "not handled", the page's pending-cancel byte cleared: B / Esc
+ *   - the cancel input (VT_CANCEL_INPUT_SLOT, every page's) answers "not handled", the page's pending-cancel byte cleared: B / Esc
  *     neither takes a page back under the walk nor leaves the lobby (B on the HANGAR MENU is the hangar's quit).
  * Cursor moves still reach the pages (the walk confirms the aircraft and weapon pages where their cursor is; STANDBY
  * shows the result and every row there is the pilot's). Lua lifts the cover at STANDBY, or when the walk is stuck; this
@@ -126,6 +126,37 @@ static uint64_t g_hgCoverUntil;
 static int CoverOn(void) { return g_hgCover && g_hangarOn && GetTickCount64() < g_hgCoverUntil; }
 typedef uint8_t (*CancelInFn)(uint8_t* page);
 static CancelInFn g_origCancelIn;
+/* (0.5.9) The pages the walk went through under the cover. A B / Esc's pending-cancel byte set on a page the walk was
+ * just leaving outlives the cover: the page leaves before its tick runs the cancel input, and the hangar reuses its page
+ * objects, so the old B fires the next time the pilot opens that page (in game 2026-12-07, hangar_p: the test's B under
+ * the cover landed on the aircraft page as the walk pressed it; two minutes later SELECT AIRCRAFT from STANDBY went
+ * straight back to STANDBY). So when the cover is down, the first menu tick clears that byte on each of them. */
+#define COVER_PAGES_MAX 16
+static uint8_t* g_coverPages[COVER_PAGES_MAX];
+static int32_t  g_nCoverPages;
+static volatile int32_t g_coverStaleCleared;
+static void CoverPageSeen(uint8_t* page)
+{
+    for (int32_t i = 0; i < g_nCoverPages; ++i) if (g_coverPages[i] == page) return;
+    if (g_nCoverPages < COVER_PAGES_MAX) g_coverPages[g_nCoverPages++] = page;
+}
+static void CoverPagesClear(void)
+{
+    int32_t n = 0;
+    for (int32_t i = 0; i < g_nCoverPages; ++i) {
+        uint8_t* p = g_coverPages[i];
+        if (g_cancelPendOff > 0 && IsMenuPage(p) && Writable(p + g_cancelPendOff, 1) && p[g_cancelPendOff]) {
+            p[g_cancelPendOff] = 0;
+            ++n;
+        }
+    }
+    if (n) {
+        __sync_add_and_fetch(&g_coverStaleCleared, n);
+        Log(L"hangar: the cover is down: %d B / Esc left pending on the walk's pages cleared (of %d pages)", n, g_nCoverPages);
+    }
+    g_nCoverPages = 0;
+}
+
 static uint8_t OnCancelInput(uint8_t* page)
 {
     if (CoverOn()) {
@@ -142,6 +173,8 @@ static uint8_t OnCancelInput(uint8_t* page)
 static uint8_t OnConfirmInput(uint8_t* page)
 {
     g_activePage = page;
+    if (CoverOn()) { if (page) CoverPageSeen(page); }
+    else if (g_nCoverPages) CoverPagesClear();
     if (page != g_activeLogged) {
         g_activeLogged = page;
         ++g_activeChanges;
@@ -340,6 +373,7 @@ static int L_HangarGo(void* lua)
         udm[UDM_MODE] = HANGAR_MODE;
         g_hangarOn = 1;
         g_hgCover = 0;
+        g_nCoverPages = 0;
         g_group1Dg = NULL;
         g_goToLevel(w, HANGAR_LEVEL, 0);
     } else {
@@ -367,6 +401,7 @@ static int L_HangarEnd(void* lua)
     if (g_hangarOn) Log(L"hangar test: the hangar session ended (%d mission travel(s) refused during it)", g_missionRefused);
     g_hangarOn = 0;
     g_hgCover = 0;
+    g_nCoverPages = 0;
     return 0;
 }
 /* RVNG_PageNow() -> the active menu page's address (0 none yet); RVNG_PageName(address) -> its class name */

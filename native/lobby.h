@@ -191,7 +191,8 @@ static int32_t DgPlaneNow(void)
  * shown, (7) SORTIE open, (8) the opponent's aircraft in the match's selector (slot 1), (9) loadouts sent, (10) the plane
  * the wingman spot's display group holds now, (11) pages' sets of that spot turned into the opponent's, (12) this pilot's
  * loadout changes sent, (13) the aircraft in this pilot's last LOADOUT (the plane it flies), (14) the cover up (the
- * player's menu presses held off: hangar.h CoverOn), (15) B / Esc presses held off under it */
+ * player's menu presses held off: hangar.h CoverOn), (15) B / Esc presses held off under it, (16) B / Esc left
+ * pending on the walk's pages and cleared when the cover went down (0.5.9) */
 static int L_HgInfo(void* lua)
 {
     double v = 0;
@@ -200,7 +201,7 @@ static int L_HgInfo(void* lua)
     U.luaSetInteger(lua, k == 0 ? g_hangarHooks : k == 1 ? g_hangarOn : k == 2 ? g_hgPresses : k == 3 ? g_hgKind :
                          k == 4 ? g_hgRejects : k == 5 ? g_hgSubs : k == 6 ? g_oppPlane : k == 7 ? g_sortieOpen :
                          k == 8 ? g_oppSelPlane : k == 9 ? g_loSent : k == 10 ? DgPlaneNow() : k == 11 ? g_dgSubs : k == 12 ? g_loChanges :
-                         k == 13 ? g_loLast.aircraft : k == 14 ? CoverOn() : k == 15 ? g_coverCancels : -1);
+                         k == 13 ? g_loLast.aircraft : k == 14 ? CoverOn() : k == 15 ? g_coverCancels : k == 16 ? g_coverStaleCleared : -1);
     return 1;
 }
 /* RVNG_HgSortie(0/1): SORTIE open (both pilots ready) */
@@ -248,6 +249,7 @@ static int L_HgLeave(void* lua)
     int ok = g_goToLevel && IsMenuPage(p);
     g_hangarOn = 0;
     g_hgCover = 0;
+    g_nCoverPages = 0;
     g_sortieOpen = 0;
     HangarRestoreUdm();
     if (ok) g_goToLevel(p, HG_LEVEL_MAINMENU, 0);

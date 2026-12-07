@@ -235,7 +235,7 @@ local wire1 = suite == "dm_k" or suite == "dm_kx" or suite == "dm_r" or suite ==
 local readyUp = suite == "dm_r" or suite == "pvp" or suite == "dm_p"   -- the ready-up screen before the travel (rvng_ready.lua)
 -- (dm_p's prodMatch: at the top)
 local pvp = suite == "pvp"                            -- the two-PC test (wire 2: Steam to the other PC)
-local opp = suite == "dm_s" or lb or pvp
+local opp = suite == "dm_s" or lb or pvp or suite == "dm_kx"   -- (dm_kx: opponent=1 like dm_k; its 12 dated from 0.3.7)
 local hooks = (C.hooks and tonumber(C.hooks)) or (prodMatch and 11) or (opp and 13) or 12
 -- (0.4.1: the 2 web gates, D8's ReportCheat and the 8 match hooks every install has (the phaseIndex gate, SetState,
 -- NextState, RequestChangeMap, Send, the slot pump, the score function, AuthoritativeApply), + the logger's menu
@@ -876,8 +876,11 @@ end
   elseif type(rawget(_G, "RVNG_MatchStat")) == "function" then
     step("the match's stats (for the leaderboard)", 10, function(e)
       if RVNG_MatchStat(0) < 1 and e < 8 then return nil end
-      check(RVNG_MatchStat(0) >= 1 and RVNG_MatchStat(3) >= 150 and RVNG_MatchStat(4) == 0,
-        "the match's stats: its length from GamePlaying, ended by time-up",
+      -- (dm_kx ends by the lost link (matchstats end 1) about 110 s in; every other suite by time-up)
+      local lost = suite == "dm_kx"
+      check(RVNG_MatchStat(0) >= 1 and RVNG_MatchStat(3) >= (lost and 100 or 150) and RVNG_MatchStat(4) == (lost and 1 or 0),
+        lost and "the match's stats: its length from GamePlaying, ended by the lost link"
+             or "the match's stats: its length from GamePlaying, ended by time-up",
         string.format("%d match(es), %d s, end %d; deaths: this pilot %d, the opponent %d, %d event(s)", RVNG_MatchStat(0),
           RVNG_MatchStat(3), RVNG_MatchStat(4), RVNG_MatchStat(1), RVNG_MatchStat(2), RVNG_MatchStat(5)))
       if suite == "dm_h" or suite == "dm_g" then
@@ -1155,7 +1158,7 @@ elseif suite == "hangar_p" then
   -- (0.5.7) the walk behind RVNG's cover (rvng_cover.lua): up in the hangar's world, the player's presses held off (a B
   -- here: the page's own pending cancel set, as a press sets it, and the cancel input's hook clearing it), down at STANDBY
   local Cover = Hangar.cover
-  local coverAt, coverShot, backAt, backPage, cancels0 = nil, false, nil, nil, RVNG_HgInfo(15)
+  local coverAt, coverShot, backAt, backPage, cancels0, stale0 = nil, false, nil, nil, RVNG_HgInfo(15), RVNG_HgInfo(16)
   step("STANDBY reached (the walk)", 150, function(e)
     if Cover and Cover.w and not coverAt then
       coverAt = e
@@ -1175,8 +1178,6 @@ elseif suite == "hangar_p" then
         string.format("%d s, %d walk presses, map %s", e, Hangar.walkPresses, tostring(RVNG_LastMap())))
       check(coverAt ~= nil and Cover.lifted == nil, "the walk was covered all the way to STANDBY",
         string.format("up at %s s, %d build(s), lifted: %s", tostring(coverAt), Cover and Cover.builds or -1, tostring(Cover and Cover.lifted)))
-      check(backAt ~= nil and RVNG_HgInfo(15) > cancels0, "a B under the cover held off (not taken back a page)",
-        string.format("on %s at %s s, %d held off", tostring(backPage), tostring(backAt), RVNG_HgInfo(15) - cancels0))
       return "next"
     end
     if e >= 145 then
@@ -1189,6 +1190,12 @@ elseif suite == "hangar_p" then
     if Cover and Cover.state == "off" and not Cover.w and RVNG_HgInfo(14) == 0 then
       check(true, "the cover down at STANDBY (held, faded), the presses the pilot's again", string.format("%d s", e))
       shot("standby_uncovered")
+      -- (0.5.9) the B pressed under the cover: held off by the cancel input's hook when its page's tick ran it, or (the
+      -- page already left: the walk had pressed it) its pending byte cleared on the cover's way down, never left for the
+      -- next time the pilot opens that page (the un-ready step below opens the aircraft page again and must stay there)
+      local held, cleared = RVNG_HgInfo(15) - cancels0, RVNG_HgInfo(16) - stale0
+      check(backAt ~= nil and held + cleared >= 1, "a B under the cover held off or cleared (not taken back a page, never left pending)",
+        string.format("on %s at %s s, %d held off, %d cleared at the cover's end", tostring(backPage), tostring(backAt), held, cleared))
       return "next"
     end
     if e >= 5 then

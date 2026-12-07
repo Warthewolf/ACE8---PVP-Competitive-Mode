@@ -44,23 +44,32 @@ static const uint8_t kSigPhaseGateMask[24] = {
 };
 #define LENS_PHASE_GATE "2,4,c5,3"
 
-/* ALiveOnlineGameMode SetState(gm, state) (0x1471c6020): writes GM+0x758, then tail-jumps to the state's Enter */
+/* ALiveOnlineGameMode SetState(gm, state): writes the state byte (GM+0x760), then tail-jumps to the state's Enter.
+ * (Game update of 2026-12-01: the game mode grew by 8 bytes between +0x521 and +0x538, so the state byte moved from
+ * +0x758 to +0x760 and +0x57c to +0x584; 0x1471d6e70 in that build, 0x1471c6020 before. Both displacements are
+ * wildcarded: rvng_rt.c reads the state byte's offset back from the hit (GmLayoutRead) and moves the other game-mode
+ * fields with it.) */
 static const uint8_t kSigSetState[30] = {
-    0x33, 0xC0, 0x88, 0x91, 0x58, 0x07, 0x00, 0x00, 0x48, 0x89, 0x81, 0x7C,
+    0x33, 0xC0, 0x88, 0x91, 0x60, 0x07, 0x00, 0x00, 0x48, 0x89, 0x81, 0x84,
     0x05, 0x00, 0x00, 0x80, 0xFA, 0x02, 0x75, 0x0A, 0x48, 0x8B, 0x01, 0x48,
     0xFF, 0xA0, 0x70, 0x0C, 0x00, 0x00,
 };
+static const uint8_t kSigSetStateMask[30] = {
+    1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+};
+#define SET_STATE_DISP 4                      /* the state byte's displacement (int32) in kSigSetState */
 #define LENS_SET_STATE "2,6,7"
 
-/* ALiveOnlineGameMode NextState(gm) (0x1471c6150): increments GM+0x758, then calls SetState with the new state (seen
- * in game, 2026-11-18: every NextState logs a SetState(n) inside it) */
+/* ALiveOnlineGameMode NextState(gm): increments the state byte, then calls SetState with the new state (seen in game,
+ * 2026-11-18: every NextState logs a SetState(n) inside it). (2026-12-01 build: 0x1471d6fa0, the state byte +0x760;
+ * before: 0x1471c6150, +0x758. Its displacement is wildcarded, as in kSigSetState.) */
 static const uint8_t kSigNextState[27] = {
-    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x80, 0xB9, 0x58, 0x07, 0x00, 0x00,
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x80, 0xB9, 0x60, 0x07, 0x00, 0x00,
     0x14, 0x48, 0x8B, 0xD9, 0x0F, 0x84, 0xC2, 0x00, 0x00, 0x00, 0x48, 0x89,
     0x6C, 0x24, 0x30,
 };
 static const uint8_t kSigNextStateMask[27] = {
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1,
 };
 #define LENS_NEXT_STATE "2,4,7,3"
 
@@ -298,7 +307,12 @@ static const uint8_t kPlaneC68Tail[6]  = { 0x48, 0x83, 0xC4, 0x20, 0x5B, 0xE9 };
 
 /* The main-menu row "COMPETITIVE 1V1" (Scripts/rvng_menu.lua repurposes the ONLINE row: its StringArgs "RVNG_1v1", its
  * texts RVNG_Menu_Title / RVNG_Menu_Help). Found the way Survival Mode finds its own row's hooks (the user's other mod):
- * - kSigMenuBase: slot 0xDF of the menu page vtables; kSigMainDecide: the main menu's decide (slot 0xEE, 0x147b3fa10).
+ * - kSigMenuBase: slot 0xE0 of the menu page vtables; kSigMainDecide: the main menu's decide (slot 0xEF, 0x147b5a380).
+ *   (Game update of 2026-12-01: a virtual was added to the menu widgets' base class below these slots, so every menu
+ *   slot moved up by one: 0xDF -> 0xE0, 0xEE -> 0xEF, ... The decide's `call [rax+0x7a8]` (the selected command, slot
+ *   0xF5; 0x7a0 before) is wildcarded below and rvng_rt.c reads it back (VtShiftRead): g_vtShift is how far the slots
+ *   are from that build's, so a later move of the same kind is followed without a new runtime. Survival Mode's runtime
+ *   found the same move the same day.)
  *   RVNG swaps that vtable slot, so a press on its row is taken and every other press goes on down the chain.
  * - kSigText: the game's text lookup by key (15-byte prologue: mov r11, rsp; 3 x mov [r11+n], reg), hooked inline for
  *   RVNG_ keys. When another mod (Survival) hooked it first, its prologue is a 14-byte jump + NOP followed by
@@ -311,29 +325,34 @@ static const uint8_t kSigMainDecide[48] = {
     0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57,
     0x48, 0x8D, 0x6C, 0x24, 0xC9, 0x48, 0x81, 0xEC, 0xD0, 0x00, 0x00, 0x00,
     0x48, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00, 0x48, 0x33, 0xC4, 0x48, 0x89,
-    0x45, 0x27, 0x48, 0x8B, 0x01, 0x4C, 0x8B, 0xF1, 0xFF, 0x90, 0xA0, 0x07,
+    0x45, 0x27, 0x48, 0x8B, 0x01, 0x4C, 0x8B, 0xF1, 0xFF, 0x90, 0xA8, 0x07,
 };
 static const uint8_t kSigMainDecideMask[48] = {
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0,
 };
-#define VT_BASE_SLOT    0xDF
-#define VT_DECIDE_SLOT  0xEE
-#define VT_NEXT_SLOT    0x111
-/* B / Esc: the menu base's cancel input (slot 0xE0, 0x147a79af0) ends in jmp [rax+0x778], slot 0xEF, the cancel itself, as
- * its confirm input (0xDF) ends in the decide (0xEE). 51 of the 106 menu page vtables override 0xEF (a page's goes back a
- * page and answers handled); the main menu keeps the base's "not handled" (0x1416b50a0: xor al, al; ret) (menu RE
- * 2026-11-19) */
-#define VT_CANCEL_INPUT_SLOT 0xE0
-#define VT_CANCEL_SLOT       0xEF
-/* ...but the menu's tick (0x147a7989e) runs that cancel input only when slot 0xE5 ("can cancel", 0x728) answers yes, and
- * the main menu's 0xE5 is the base's "no" (0x1416b50a0), so on the main menu the cancel path never runs. While a page is
- * up RVNG answers yes there too; then the tick runs it as on any page: the cancel input (pressed this frame, or the
- * menu's pending-cancel byte, cmp byte [rbx+0x6c4], 0 in 0xE0), 0xEF, the row notification, the menu's cancel event and
- * its sound, as the confirm path does after a decide */
-#define VT_CAN_CANCEL_SLOT   0xE5
-static const uint8_t kCancelJmp[6] = { 0xFF, 0xA0, 0x78, 0x07, 0x00, 0x00 };   /* jmp qword ptr [rax+0x778] */
-#define VF_SELECTED_CMD 0xF4     /* widget -> the selected command row */
+#define MAIN_DECIDE_SEL_CALL 44   /* call [rax+disp32] (FF 90): the selected-command getter, VF_SELECTED_CMD * 8 */
+/* (2026-11-02: the cookie load's displacement wildcarded; 2026-12-01: the selected-command call's displacement too (bytes
+ * 46-47: 0x7a0, then 0x7a8)). The menu slots below are those of the build of 2026-12-01; g_vtShift (rvng_rt.c) adds any
+ * later move, read from that call (-1 on the builds before it). */
+extern int32_t g_vtShift;
+#define VT_BASE_SLOT    (0xE0 + g_vtShift)
+#define VT_DECIDE_SLOT  (0xEF + g_vtShift)
+#define VT_NEXT_SLOT    (0x112 + g_vtShift)
+/* B / Esc: the menu base's cancel input (slot 0xE1, 0x147a939d0) ends in jmp [rax+0x780], slot 0xF0, the cancel itself, as
+ * its confirm input (0xE0) ends in the decide (0xEF). 51 of the 106 menu page vtables override the cancel (a page's goes
+ * back a page and answers handled); the main menu keeps the base's "not handled" (0x1416ba140: xor al, al; ret) (menu RE
+ * 2026-11-19, slots as of 2026-12-01) */
+#define VT_CANCEL_INPUT_SLOT (0xE1 + g_vtShift)
+#define VT_CANCEL_SLOT       (0xF0 + g_vtShift)
+/* ...but the menu's tick runs that cancel input only when slot 0xE6 ("can cancel") answers yes, and the main menu's is
+ * the base's "no", so on the main menu the cancel path never runs. While a page is up RVNG answers yes there too; then
+ * the tick runs it as on any page: the cancel input (pressed this frame, or the menu's pending-cancel byte,
+ * cmp byte [rbx+0x6c4], 0 in the cancel input), the cancel, the row notification, the menu's cancel event and its sound,
+ * as the confirm path does after a decide */
+#define VT_CAN_CANCEL_SLOT   (0xE6 + g_vtShift)
+/* jmp qword ptr [rax + VT_CANCEL_SLOT * 8]: FF A0 disp32, the displacement filled in by CancelJmpOf */
+#define VF_SELECTED_CMD (0xF5 + g_vtShift)     /* widget -> the selected command row */
 /* The menu's own SetSelectedIndex (0x147a7ab50; bool (widget, int16 index)): clamps to the row count, moves the highlight
  * and refreshes, as the game's mouse hover does (0x147a7978f). RVNG's pages put the cursor on their first row with it.
  * push rbx | sub rsp,20h | mov rbx,rcx | movsx ecx, word [rcx+idx] | movzx eax, word [rbx+count] | cmp dx,ax | cmovl ax,dx |
@@ -360,8 +379,9 @@ static const uint8_t kSigMenuHoverMask[26] = {
 };
 #define MENU_HOVER_OFF 3
 #define MENU_HOVER_SEL 15
-#define VF_SELECTED_IDX 0xF3     /* widget -> the selected row's index: movzx eax, word [rcx+<off>]; ret (0x146e85f20; the
-                                  * index is an int16 at +0x688 in this build, 0 = the top visible row; menu RE 2026-11-19) */
+#define VF_SELECTED_IDX (0xF4 + g_vtShift)     /* widget -> the selected row's index: movzx eax, word [rcx+<off>]; ret
+                                  * (0x146e8a120 in the build of 2026-12-01; the index is an int16 at +0x688, 0 = the top
+                                  * visible row; menu RE 2026-11-19) */
 #define CMD_STRING_ARGS 0x130    /* FString StringArgs in the command row */
 static const uint8_t kSigText[42] = {
     0x4C, 0x8B, 0xDC, 0x49, 0x89, 0x5B, 0x08, 0x49, 0x89, 0x6B, 0x10, 0x49,
@@ -694,11 +714,12 @@ static const uint8_t kSigDgSetPlane[33] = {
     0x48, 0x83, 0xEC, 0x20, 0x66, 0xC7, 0x81, 0x8C, 0x03, 0x00, 0x00, 0x00, 0x00,
 };
 #define LENS_DG_SET_PLANE "5,5,5"
-/* sub rsp,28h | mov rax,[rcx+328h] | mov [rcx+34Ch],edx */
-static const uint8_t kSigDgSetSkin[17] = {
-    0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x81, 0x28, 0x03, 0x00, 0x00, 0x89, 0x91, 0x4C, 0x03, 0x00, 0x00,
+/* mov rax,[rcx+328h] | mov [rcx+34Ch],edx | test rax,rax (0x1471e8e00 in the build of 2026-12-01, which made it a leaf
+ * that tail-jumps on; before: sub rsp,28h first, 0x1471e44a0) */
+static const uint8_t kSigDgSetSkin[16] = {
+    0x48, 0x8B, 0x81, 0x28, 0x03, 0x00, 0x00, 0x89, 0x91, 0x4C, 0x03, 0x00, 0x00, 0x48, 0x85, 0xC0,
 };
-#define LENS_DG_SET_SKIN "4,7,6"
+#define LENS_DG_SET_SKIN "7,6,3"
 /* The hangar's quit 0x147aed870 (QUIT MISSION's decide, and B on the HANGAR MENU: its cancel 0x147aed790 calls it and
  * answers handled itself). During RVNG's session it is RVNG's leave (the opponent told, the main menu's top page), not
  * the game's travel to FREE MISSION around the lobby (found 2026-11-21 12:5x: B, B from SELECT AIRCRAFT got there).
@@ -707,7 +728,7 @@ static const uint8_t kSigHangarQuit[18] = {
     0x40, 0x55, 0x53, 0x56, 0x57, 0x48, 0x8B, 0xEC, 0x48, 0x83, 0xEC, 0x58, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0xF9,
 };
 #define LENS_HANGAR_QUIT "2,1,1,1,3,4,3"
-/* (0.5.7) the menu base's cancel input (slot 0xE0 of every menu page, 0x147a79af0; found through the main menu's vtable,
+/* (0.5.7) the menu base's cancel input (slot 0xE1 of every menu page since 2026-12-01, 0x147a939d0; found through the main menu's vtable,
  * not scanned): push rbx; sub rsp, 0x20; mov rbx, rcx; mov rcx, [rcx+0x20]; mov rax, [rcx]. Hooked inline only when its
  * first 16 bytes are these (RVNG's cover over the hangar walk holds B / Esc off) */
 static const uint8_t kCancelInputHead[16] = {

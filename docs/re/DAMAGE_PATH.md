@@ -208,7 +208,7 @@ Notes:
 | ProcessDamage | 0x1474aacb0 | `44 88 44 24 18 55 53 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 78 FF FF FF` |
 | IsHost | 0x1474b38d0 | `40 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 3C C8` |
 
-## D. The host's own hits that leave exactly 0 (0.5.8, 2026-11-29)
+## D. The host's own hits that leave exactly 0 (0.5.8, 2026-11-29; removed 0.5.9)
 Kot (host, 0.5.7) vs Alyssa, match 2: Kot's railgun (BP_plwp_eml_x3, special 45, 100 points) left Alyssa's real plane
 80 (of 1080) and Kot's copy of it 200 (of 1200: the two planes' health differs; open). Later two gun rounds (5 each)
 came, both sent "killed 0": the guest's plane lived on at 1 point (DamageAgree); Kot's copy went
@@ -220,5 +220,13 @@ invisible on Kot's screen, no respawn (the guest never died), and the kill never
 - HostAgree (in OnAuthApply, host only, the match's two planes): a "not killed" hit that would empty the plane is applied
   as (what it has - 1), as DamageAgree does on the guest; the next hit kills it on both PCs. info +0 damage (float, whole
   points), +0x20 killed. rt_test TestHostAgree (the match's two rounds through the hook). Not yet run in game.
+- **Removed in 0.5.9 (2026-12-07): HostAgree was wrong.** Read on game build 26581806, AuthoritativeApply
+  (0x147d2c7d0) decides the kill itself, after the hook: killed when damage >= health*0.1 + vf+0x930 (0 for the
+  plane), then it sets +0x20 and clamps the damage. So +0x20 is always 0 on the hook's entry, and HostAgree turned
+  every lethal host hit into "health - 1": in game (dm_h, 0.5.8) the stand-in's copy sat at 1 point after a 79.1 hit
+  and never died. A hit that leaves exactly 0 is a kill (>=), so the case HostAgree was for doesn't exist on the host.
+  Without it dm_h passes 51/51 (the copy at 0, a death, score 37020, as 0.5.6). rt_test TestHostHitsWhole: a lethal
+  and an exact-to-0 hit pass to the game untouched.
+- Open again: what froze Kot's copy at 0 with no death in match 2. Not the "exactly 0" rule (the game kills at 0).
 - Open: the copy's health isn't the owner's (1200 vs 1080, 1160 vs 1090 in match 1): its level or parts differ from the
   owner's plane. Life and death now agree; the bars can still differ.

@@ -9,7 +9,7 @@
  *    - logs every online game-mode state change (SetState / NextState) with the deathmatch fields (test 2);
  *    - on Ctrl+F6 in the hangar, arms a solo deathmatch sortie (UserDataManager +0xf38 = the DM MissionID) and logs the
  *      travel (the menu transition, RequestChangeMap);
- *    - optionally answers the SyncStartMatch phaseIndex gate (d2=1) and writes GM+0x80c = 2 on entering
+ *    - optionally answers the SyncStartMatch phaseIndex gate (d2=1) and writes the game mode's terminate field (GM+0x814 since 2026-12-01) = 2 on entering
  *      GameTerminating (w1=1), the two RVNG changes test 2 checks one at a time.
  *  It never sends anything anywhere and never sets a Strix flag. Every address is found by signature (sigs.h).
  *
@@ -19,20 +19,36 @@
 
 #include "win32_min.h"
 #include "sigs.h"
+int32_t g_vtShift;                      /* menu slots moved since the game build of 2026-12-01 (sigs.h, VtShiftRead) */
 
-#define RT_VERSION    L"0.5.8"
-#define RT_VERSION_A  "0.5.8"
+#define RT_VERSION    L"0.5.9"
+#define RT_VERSION_A  "0.5.9"
 #define MOD_NAME      L"ProjectRVNG"
 #define PATH_CAP      1024
 #define EXPORT        __declspec(dllexport)
 
-/* GameInstance members and the fields the logger reads (docs/re/DEATHMATCH_NATIVE.md; 2026-11-02 build) */
-#define GI_UDM        0x8E0     /* ULiveUserDataManager        */
-#define GI_STRIX      0x910     /* StrixManager                */
-#define GI_NM         0x928     /* ULiveNetworkManager         */
-#define GI_P2P        0x930     /* ULiveNetworkP2P (EOS invite) */
-#define GI_WEBAPI     0x970     /* LiveWebAPI                  */
-#define GM_STATE      0x758     /* u8  ELiveOnlineGameModeState */
+/* GameInstance members and the fields the logger reads (docs/re/DEATHMATCH_NATIVE.md, docs/re/GAME_UPDATES.md). The game
+ * update of 2026-12-01 shrank the game instance by 0x20 below these: every member here moved down 0x20 (the reflected
+ * UserDataManager_ 0x8c0, StrixManager_ 0x8f0, NetworkManager_ 0x908, NetworkP2P_ 0x910, InformationManager_ 0x858,
+ * MapChangeManager_ 0x868, MissionRoomMemberManager_ 0x938 in that build's reflection data). */
+#define GI_UDM        0x8C0     /* ULiveUserDataManager        (0x8E0 before 2026-12-01) */
+#define GI_STRIX      0x8F0     /* StrixManager                (0x910) */
+#define GI_NM         0x908     /* ULiveNetworkManager         (0x928) */
+#define GI_P2P        0x910     /* ULiveNetworkP2P (EOS invite) (0x930) */
+#define GI_WEBAPI     0x950     /* LiveWebAPI                  (0x970; not reflected: the gap after +0x938) */
+/* The game mode's own fields. The update of 2026-12-01 put 8 more bytes into ALiveOnlineGameMode between +0x521 and
+ * +0x538: everything RVNG reads from +0x538 up moved 8 (the state byte 0x758 -> 0x760; +0x521 and +0x498 stayed). The
+ * values below are that build's; g_gmShift (GmLayoutRead) adds any later move of the state byte, read from SetState's
+ * own write (kSigSetState, its displacement wildcarded). */
+static int32_t g_gmShift;
+#define GM_STATE      (0x760 + g_gmShift)   /* u8  ELiveOnlineGameModeState (0x758 before 2026-12-01)            */
+#define GM_LOADING    (0x5f9 + g_gmShift)   /* u8  1 until LoadPlayerPlane's loads are done (0x5f1)                */
+#define GM_END_KIND   (0x540 + g_gmShift)   /* u8  how the match ended: 2 time-up, 3 victory score, 4 forced (0x538) */
+#define GM_NETOBJ     (0x740 + g_gmShift)   /* the game mode's network object, made by vf+0xc48 (0x738)          */
+#define GM_FINISHED   (0x80c + g_gmShift)   /* i32 1 Aborted, 2 Finished (RecvPreparingMissionEnd) (0x804)       */
+#define GM_TERMINATE  (0x814 + g_gmShift)   /* i32 W1 writes 2 on GameTerminating (0x80c)                         */
+#define GM_TIME_LIMIT 0x498                 /* float MissionLimitTime (unmoved)                                    */
+#define GM_FINISHING  0x521                 /* u8  vf+0xb80, "finishing" (unmoved)                                 */
 #define LEVEL_ONLINE_STARTUP 0x18697   /* ELiveLevelID OnlineStartup: what the online flow puts in UDM+0xf3c */
 
 /* ---- freestanding helpers ---------------------------------------------- */
@@ -145,7 +161,7 @@ static struct {
     int     gates;          /* always GATES_BLOCK (0.2.4): RVNG's web gates answer false in every install; a
                              * gates=observe/off line is ignored and logged                                       */
     int     d2;             /* 1: the phaseIndex gate answers true (solo release)  */
-    int     w1;             /* 1: GM+0x80c = 2 on entering state 15                */
+    int     w1;             /* 1: GM_TERMINATE = 2 on entering state 15          */
     int     d6;             /* 1: the Result map's travel goes to the main menu (it crashes offline) */
     int32_t mission;        /* Ctrl+F6's MissionID (160010 = PL_DM_001)                 */
     int32_t f3c;            /* written to UDM+0xf3c at the transition when it is a campaign level (19..49) */
@@ -655,8 +671,8 @@ static LevelRowFn  g_levelRow;
 static uint8_t*    g_levelRowDefault;  /* the lookup's "no such row" answer                                   */
 static NmPrepareFn g_nmPrepare;
 static uint8_t*    g_fChangeMap;       /* RequestChangeMap's entry (hooked: calls go through OnChangeMap)      */
-#define GI_INFO_MGR   0x878
-#define GI_MAP_CHANGE 0x888
+#define GI_INFO_MGR   0x858     /* (0x878 before 2026-12-01) */
+#define GI_MAP_CHANGE 0x868     /* (0x888) */
 
 static uint8_t* LiveGM(void)
 {
@@ -667,9 +683,10 @@ static uint8_t* LiveGM(void)
 static void LogGM(const wchar_t* why, uint8_t* gm)
 {
     uint8_t* nm = g_gi ? RP(g_gi, GI_NM) : NULL;
-    Log(L"  %s: state %d | +0x5f1 %d | +0x498 %d ms | +0x80c %d | +0x804 %d | +0x521 %d | +0x538 %d | NM+0x538 %d NM+0x3d8 %d NM+0x740 %d ms",
-        why, (int32_t)R8(gm, GM_STATE), (int32_t)R8(gm, 0x5f1), RMilli(gm, 0x498), R32(gm, 0x80c), R32(gm, 0x804),
-        (int32_t)R8(gm, 0x521), (int32_t)R8(gm, 0x538), R32(nm, 0x538), R32(nm, 0x3d8), (int32_t)(R64(nm, 0x740) / 10000));
+    Log(L"  %s: state %d | loading %d | time limit %d ms | terminate %d | finished %d | finishing %d | end kind %d | NM+0x538 %d NM+0x3d8 %d NM+0x740 %d ms",
+        why, (int32_t)R8(gm, GM_STATE), (int32_t)R8(gm, GM_LOADING), RMilli(gm, GM_TIME_LIMIT), R32(gm, GM_TERMINATE),
+        R32(gm, GM_FINISHED), (int32_t)R8(gm, GM_FINISHING), (int32_t)R8(gm, GM_END_KIND), R32(nm, 0x538), R32(nm, 0x3d8),
+        (int32_t)(R64(nm, 0x740) / 10000));
 }
 
 /* ---- test 6: factions (docs/re/DEATHMATCH_NATIVE.md 6.3 step 4, 9.3; sigs.h kSigFaction*) ------------------
@@ -830,9 +847,9 @@ static void AfterState(uint8_t* gm, const wchar_t* how, int32_t from)
     g_lastHookState = to;
     Log(L"state %d -> %d (%s) gm %p", from, to, how, gm);
     if (to == 15 && g_cfg.w1) {
-        int32_t was = R32(gm, 0x80c);
-        int ok = W32(gm, 0x80c, 2);
-        Log(L"W1: GameTerminating entered: GM+0x80c %d -> 2%s", was, ok ? L"" : L" (NOT WRITABLE)");
+        int32_t was = R32(gm, GM_TERMINATE);
+        int ok = W32(gm, GM_TERMINATE, 2);
+        Log(L"W1: GameTerminating entered: GM+0x%x %d -> 2%s", (uint32_t)GM_TERMINATE, was, ok ? L"" : L" (NOT WRITABLE)");
     }
     LogGM(L"after", gm);
     if ((g_cfg.faction || g_cfg.opponent) && wcmp_how_setstate(how) && (to == 5 || to == 6 || to == 10 || to == 12 || to == 14))
@@ -867,7 +884,7 @@ static volatile int32_t g_oppFilled, g_oppSpawns, g_oppSlot = -1, g_oppCleaned;
 static int       g_oppArmed;          /* RVNG_TravelDM with opponent=1: the next state 3 fills the tables */
 static uint8_t   g_oppKind = 0xff;    /* NM+0x3a8 before the fill (ResetMatchedInfo's argument) */
 static uint64_t  g_oppCleanAt;        /* GetTickCount64 when the cleanup is due (0: not yet asked) */
-#define GI_MRMM 0x958
+#define GI_MRMM 0x938     /* MissionRoomMemberManager_ (0x958 before 2026-12-01) */
 static wchar_t kOppUserText[] = L"RVNG_TEST_2";
 static FString g_oppUser = { kOppUserText, 12, 12 };   /* the opponent's user id: the room tables' key, never shown */
 /* the opponent's shown name (RVNG_OppName, from the server's match: the pilot's RVNG name); the user id when unset */
@@ -1193,7 +1210,7 @@ static int32_t g_lbHead, g_lbCount;
  * the host a death received from the guest counted as both pilots' (2026-11-28: both logs disagreed, a dispute). */
 static struct { uint32_t id; int32_t n, relay, looped, got; int pol; int loop; wchar_t name[40]; } g_lbCls[LB_CLS];
 static int32_t g_lbNCls;
-#define GI_STRIX_MGR 0x910
+#define GI_STRIX_MGR GI_STRIX
 #define KEY_PLANE(n) (0x0200000000000000ull | (uint32_t)(n))
 
 /* the class of a message (its metaclass: id at +0x48, name an MSVC std::string at +8), counted by id; returns its slot */
@@ -1340,12 +1357,22 @@ static int SlotOk(uint8_t* plane, uint8_t** c60, uint8_t** c68)
            !memcmp(*c60, kPlaneC60Head, 9) && !memcmp(*c68, kPlaneC68Head, 16) && !memcmp(*c68 + 0x40, kPlaneC68Tail, 6);
 }
 
-/* The game mode's network object (DEATHMATCH_NATIVE.md 6.4: vf+0xc48 creates it at GM+0x738, key 6<<56, vf+0xc50
+/* The game mode's network object (DEATHMATCH_NATIVE.md 6.4: vf+0xc48 creates it at GM_NETOBJ (+0x740; +0x738 before 2026-12-01), key 6<<56, vf+0xc50
  * registers it): without it the game never sends ExplosiveWeaponHit (role-3 audit). The slots' bytes are checked first. */
-static const uint8_t kGmC48Target[8] = { 0x48, 0x83, 0xB9, 0x38, 0x07, 0x00, 0x00, 0x00 };   /* at the jmp target + 0x1b */
-static const uint8_t kGmC50Head[10] = { 0x48, 0x8B, 0x89, 0x38, 0x07, 0x00, 0x00, 0x48, 0x85, 0xC9 };
+/* (0.5.9) their displacement is GM_NETOBJ's, so built from it: `cmp qword [rcx+d],0` at the jmp target + 0x1b, and
+ * `mov rcx,[rcx+d]; test rcx,rcx` at vf+0xc50's head */
+static void GmNetSlotBytes(uint8_t c48[8], uint8_t c50[10])
+{
+    static const uint8_t a[8] = { 0x48, 0x83, 0xB9, 0, 0, 0, 0, 0x00 };
+    static const uint8_t b[10] = { 0x48, 0x8B, 0x89, 0, 0, 0, 0, 0x48, 0x85, 0xC9 };
+    int32_t d = GM_NETOBJ;
+    memcpy(c48, a, 8); memcpy(c48 + 3, &d, 4);
+    memcpy(c50, b, 10); memcpy(c50 + 3, &d, 4);
+}
 static void LbRegisterGM(uint8_t* gm)
 {
+    uint8_t kGmC48Target[8], kGmC50Head[10];
+    GmNetSlotBytes(kGmC48Target, kGmC50Head);
     void** vt = gm ? *(void***)gm : NULL;
     if (!vt || !Readable(vt + 0xc50 / 8, 8)) return;
     uint8_t* c48 = (uint8_t*)vt[0xc48 / 8];
@@ -1358,7 +1385,7 @@ static void LbRegisterGM(uint8_t* gm)
         return;
     }
     ((Obj1Fn)c48)(gm);
-    uint8_t* n = RP(gm, 0x738);
+    uint8_t* n = RP(gm, GM_NETOBJ);
     if (!n) { Log(L"test 4: vf+0xc48 made no game-mode network object"); return; }
     uint64_t was = R64(n, 0x28);
     if (!was) W64(n, 0x28, 0x0600000000000000ull);
@@ -1810,25 +1837,13 @@ static int DamageAgree(uint8_t* msg, uint8_t* plane)
     W32(msg, DMG_OFF, want);
     return 1;
 }
-/* (0.5.8) The same rule for the host's own hits, before AuthoritativeApply applies them on this PC (OnAuthApply). The
- * game marks a hit "killed" only when its damage is MORE than what the plane has left, so a hit that leaves exactly 0
- * is sent as "not killed" and applied in full: 2026-11-29, Kot (host) vs Alyssa, match 2: Kot's last gun round (5) met
- * the copy's last 5 points; the guest's plane, told "not killed", lived on at 1 point (DamageAgree), while the host's
- * copy sat at 0 health without dying, stopped following its Physics and stayed invisible for the last 77 s (no death,
- * so no respawn). Here a "not killed" hit leaves the plane 1 point, as DamageAgree does on the guest; the next hit
- * kills it on both PCs. info: +0 damage (float, whole points, as the message's +0x2c), +0x20 killed (the message's +0x31). */
-static volatile int32_t g_hostAgreed;
-static int HostAgree(uint8_t* plane, uint8_t* info)
-{
-    if (!plane || !info || !Readable(plane + PLANE_SHIELD, 4) || !Writable(info, 0x24)) return 0;
-    float dmg; memcpy(&dmg, info, 4);
-    if (!(dmg > 0.0f) || info[0x20]) return 0;
-    int32_t have = R32(plane, PLANE_HP) / 10 + R32(plane, PLANE_SHIELD) / 10;
-    if (have <= 0 || dmg < (float)have) return 0;
-    float want = have > 1 ? (float)(have - 1) : 0.0f;
-    memcpy(info, &want, 4);
-    return 1;
-}
+/* (0.5.9) 0.5.8's HostAgree is gone. It clamped the host's own "not killed" hits that would empty a plane, on the claim
+ * that the game kills only when the damage is MORE than what is left. The game's AuthoritativeApply decides the kill
+ * itself, after RVNG's pre-hook: damage >= health (x0.1) + vf+0x930 (0 for the player plane) sets Killed and clamps the
+ * damage (0x147d2c868 in the build of 2026-12-01), so "exactly 0" is a kill. At that point Killed is still 0 for every
+ * hit, so HostAgree turned every lethal hit applied on the host into a 1-point survivor: in game (dm_h, 2026-12-07) the
+ * copy took the lethal hit and lived at 1 point; in a real match neither pilot's kill would have counted on the host.
+ * DAMAGE_PATH.md D. (Kot's frozen copy of 2026-11-29 is still unexplained.) */
 static volatile int32_t g_dmgIn, g_dmgAgreed;
 static void DamageArrived(uint8_t* msg)
 {
@@ -2225,18 +2240,6 @@ static void OnAuthApply(void* victim, void* infoP)
 {
     uint8_t* v = (uint8_t*)victim;
     uint8_t* info = (uint8_t*)infoP;
-    /* (0.5.8) the host: a "not killed" hit never empties either plane here (HostAgree) */
-    if (!g_cfg.guest && g_cfg.loopback && g_lbReady && v && (v == g_lbCopy || v == g_lbLocal)) {
-        float was, now; memcpy(&was, info, 4);
-        if (HostAgree(v, info)) {
-            memcpy(&now, info, 4);
-            int32_t n = __sync_add_and_fetch(&g_hostAgreed, 1);
-            if (n <= 30)
-                Log(L"Damage (host, %d): %s, %d damage not killed would empty it (health %d shield %d, x10): %d applied, it lives",
-                    n, v == g_lbCopy ? L"the copy" : L"this PC's plane", (int32_t)(was + 1e-5f), R32(v, PLANE_HP),
-                    R32(v, PLANE_SHIELD), (int32_t)(now + 1e-5f));
-        }
-    }
     if (!g_cfg.guest || !g_cfg.loopback || (uint8_t*)__builtin_return_address(0) != g_tdLocalRet || !g_lbReady || R8(v, 0xed8) != 2 ||
         R64(RP(v, 0xed0), 0x28) != KEY_PLANE(HOST_NUM)) {
         g_origAuthApply(victim, infoP);
@@ -2398,7 +2401,7 @@ static void LbClasses(void)
             g_lbCls[i].name, g_lbCls[i].n, g_lbCls[i].relay, g_lbCls[i].got, g_lbCls[i].looped, g_lbCls[i].pol);
 }
 
-/* Runs before the game enters state `to` (SetState writes GM+0x758 and then tail-jumps to that state's Enter;
+/* Runs before the game enters state `to` (SetState writes GM_STATE (+0x760) and then tail-jumps to that state's Enter;
  * NextState calls SetState, so every change passes here). The test steps that must be in place before a state's Enter
  * runs hang off this. */
 static void BeforeState(uint8_t* gm, int32_t from, int32_t to)
@@ -2411,6 +2414,9 @@ static void BeforeState(uint8_t* gm, int32_t from, int32_t to)
 /* ---- detours ------------------------------------------------------------ */
 static Fn8 g_origGate[GATE_N], g_origPhase, g_origSetState, g_origNextState, g_origTransition, g_origChangeMap;
 
+/* (0.5.9) the gate whose hook covers gate i when the game's linker folded their code into one function (-1: its own) */
+static int8_t g_gateCover[GATE_N] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+static int GateIs(int which, int i) { return which == i || (g_gateCover[i] >= 0 && g_gateCover[i] == which); }
 static uintptr_t Gate(int which, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f, uintptr_t g, uintptr_t h,
                       void* ret)
 {
@@ -2426,7 +2432,7 @@ static uintptr_t Gate(int which, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_
         Log(L"web gate %s call %d from exe+%x: the game's gate answered %d%s", kNames[which], n,
             (uint32_t)((uint8_t*)ret - g_exe), (int32_t)game,
             L", RVNG answered 0");
-    if (which == GATE_B && g_slGateRet && (uint8_t*)ret == g_slGateRet) {
+    if (GateIs(which, GATE_B) && g_slGateRet && (uint8_t*)ret == g_slGateRet) {
         __sync_add_and_fetch(&g_slRefused, 1);
         if (g_cfg.d7 && !g_slPend) { g_slGac = (uint8_t*)a; g_slPend = 1; }
         Log(L"StartLogin's gate-B call refused (GAC %p)%s", (void*)a,
@@ -2718,9 +2724,9 @@ static uintptr_t OnChangeMap(uintptr_t mcm, uintptr_t path, uintptr_t opts, uint
 
 /* ---- the lost link (DEATHMATCH_NATIVE.md 6.6, 9.8): the forced end ------------------------------------------------
  * When the other PC goes silent in GamePlaying (14), RVNG ends the match the way Bandai's server does: the game mode's
- * RecvPreparingMissionEnd (vf+0xdd0, 0x1471cb7e0)(gm, memberId, coopResult, matchResult) acts only when memberId is the
- * local one (0 offline; 0x1471cb91c) and GM+0x521 (vf+0xb80, "finishing") is 0; it then sets +0x804 from the ARGUMENT flags
- * (2 Finished if either is set, else 1 Aborted) and +0x538 = 4, then OnGameFinish (run of 2026-11-19 04:52: memberId 1
+ * RecvPreparingMissionEnd (vf+0xdd0, 0x1471dc7d0 in the build of 2026-12-01)(gm, memberId, coopResult, matchResult) acts only when memberId is the
+ * local one (0 offline; 0x1471cb91c) and GM+0x521 (vf+0xb80, "finishing") is 0; it then sets GM_FINISHED (+0x80c; +0x804 before 2026-12-01) from the ARGUMENT flags
+ * (2 Finished if either is set, else 1 Aborted) and GM_END_KIND (+0x540; +0x538) = 4, then OnGameFinish (run of 2026-11-19 04:52: memberId 1
  * did nothing). Finished (>= 105 s played) runs
  * on through W1 and D6 to the main menu; Aborted takes the game's AbortPath to the online lobby, which D6 does not
  * redirect yet, so only Finished is used (test switch linkloss=N, N >= 105). */
@@ -2753,8 +2759,8 @@ static void LinkLossCheck(uint8_t* gm)
     if (!f || !InGame(f) || !Readable(f, 16) || memcmp(f, kGmForcedEndHead, 16)) { Log(L"lost link: the game mode's forced end is not as expected: not forced"); return; }
     Log(L"lost link at %d s into GamePlaying: the forced end (Finished), as Bandai's server would send it", played);
     ((ForcedEndFn)(void*)f)(gm, 0, 0, 1);
-    g_ll804 = R32(gm, 0x804); g_ll538 = (int32_t)R8(gm, 0x538);
-    Log(L"lost link: +0x804 %d (2 Finished), +0x538 %d (4 forced), state %d", g_ll804, g_ll538, (int32_t)R8(gm, GM_STATE));
+    g_ll804 = R32(gm, GM_FINISHED); g_ll538 = (int32_t)R8(gm, GM_END_KIND);
+    Log(L"lost link: finished %d (2 Finished), end kind %d (4 forced), state %d", g_ll804, g_ll538, (int32_t)R8(gm, GM_STATE));
 }
 
 /* ---- the watch (test 1), once a second from Lua on the game thread ------ */
@@ -2878,7 +2884,7 @@ static int ArmDM(void)
 
 /* The self-test's fast path to the deathmatch (tools/autotest): the game's own mission-by-ID travel, as the menu
  * transition's default branch does it (0x147570f51..0x1475710d8 in the 2026-11-02 build): UDM+0xf38 = the MissionID,
- * NM+0x538 cleared (the stale-error hazard), row = LevelRow(GI+0x878, id), RequestChangeMap(GI+0x888, &row+0x48, an
+ * NM+0x538 cleared (the stale-error hazard), row = LevelRow(GI_INFO_MGR, id), RequestChangeMap(GI_MAP_CHANGE, &row+0x48, an
  * empty FString, scratch, ..., an empty struct as the 7th argument), then the NetworkManager prepare step. Game thread
  * only (Lua's tick). 1 travel requested, 0 not (logged why). In a normal install (probe=0) it is the ready-up screen's
  * launch: it arms the match first (MatchArm). */
@@ -3130,8 +3136,53 @@ static uintptr_t OnMainCanCancel(void* widget)
     return g_nextMainCanCancel(widget);
 }
 
-/* the main menu's vtable: [0xDF] the base, [0xEE] the decide (or another mod's handler in front of it, when that vtable's
- * [0x111] is still the game's: the difficulty page's [0x111] is hooked by Survival too) */
+/* jmp qword ptr [rax + VT_CANCEL_SLOT * 8] (FF A0 disp32), the cancel input's last step */
+static void CancelJmpOf(uint8_t out[6])
+{
+    int32_t d = VT_CANCEL_SLOT * 8;
+    out[0] = 0xFF; out[1] = 0xA0; memcpy(out + 2, &d, 4);
+}
+
+/* (game update of 2026-12-01) The main menu's decide calls the widget's selected-command getter as `call [rax+disp32]`
+ * (FF 90, kSigMainDecide + MAIN_DECIDE_SEL_CALL): its slot, disp / 8, was 0xF4 before that update and 0xF5 after it, and
+ * every menu slot moved with it (a virtual added below them). g_vtShift is how far they are from that build's. */
+static void VtShiftRead(const uint8_t* decide)
+{
+    const uint8_t* c = decide ? decide + MAIN_DECIDE_SEL_CALL : NULL;
+    if (!c || !Readable(c, 6) || c[0] != 0xFF || c[1] != 0x90) {
+        Log(L"menu slots: the main menu decide's selected-command call not read; the slots of the game build of 2026-12-01");
+        return;
+    }
+    int32_t d; memcpy(&d, c + 2, 4);
+    int32_t shift = d / 8 - 0xF5;
+    if ((d & 7) || shift < -16 || shift > 16) {
+        Log(L"menu slots: the main menu decide calls +%x, not a menu slot; the slots of the game build of 2026-12-01", (uint32_t)d);
+        return;
+    }
+    g_vtShift = shift;
+    Log(L"menu slots: selected command %x: base %x, decide %x, cancel input %x, cancel %x, next %x (%d from the build of 2026-12-01)",
+        (uint32_t)(d / 8), (uint32_t)VT_BASE_SLOT, (uint32_t)VT_DECIDE_SLOT, (uint32_t)VT_CANCEL_INPUT_SLOT,
+        (uint32_t)VT_CANCEL_SLOT, (uint32_t)VT_NEXT_SLOT, shift);
+}
+
+/* (game update of 2026-12-01) The game mode's state byte, read from SetState's own write (mov [rcx+disp32], dl at
+ * kSigSetState + 2); g_gmShift moves the game-mode fields RVNG reads with it. */
+static void GmLayoutRead(const uint8_t* setState)
+{
+    if (!setState || !Readable(setState, SET_STATE_DISP + 4) || setState[2] != 0x88 || setState[3] != 0x91) {
+        Log(L"game mode: SetState not read; its state byte taken at +%x", (uint32_t)GM_STATE);
+        return;
+    }
+    int32_t d; memcpy(&d, setState + SET_STATE_DISP, 4);
+    int32_t shift = d - 0x760;
+    if (shift < -0x100 || shift > 0x100) { Log(L"game mode: SetState writes +%x, too far from +760; not used", (uint32_t)d); return; }
+    g_gmShift = shift;
+    Log(L"game mode: state byte +%x (%d from the build of 2026-12-01): end kind +%x, network object +%x, finished +%x",
+        (uint32_t)GM_STATE, shift, (uint32_t)GM_END_KIND, (uint32_t)GM_NETOBJ, (uint32_t)GM_FINISHED);
+}
+
+/* the main menu's vtable: [VT_BASE_SLOT] the base, [VT_DECIDE_SLOT] the decide (or another mod's handler in front of it,
+ * when that vtable's [VT_NEXT_SLOT] is still the game's: the difficulty page's next slot is hooked by Survival too) */
 typedef struct { void** exact; int nExact; void** chained; int nChained; } VtFind;
 static void VtRegion(uint8_t* p, size_t n, void* vctx)
 {
@@ -3151,6 +3202,7 @@ static void InstallMenuRow(uint8_t* base, uint8_t* decide, uint8_t* text, uint8_
 {
     InitTexts();
     g_fMenuBase = base; g_fMainDecide = decide;
+    VtShiftRead(decide);
     if (base && decide) {
         VtFind c = { NULL, 0, NULL, 0 };
         for (int s = 0; s < g_nsec; ++s)
@@ -3165,11 +3217,13 @@ static void InstallMenuRow(uint8_t* base, uint8_t* decide, uint8_t* text, uint8_
             g_nextMainDecide = (Fn1)next;
             Log(L"main menu decide: vtable slot %p, next %p%s", (void*)&g_vtMain[VT_DECIDE_SLOT], next, InGame(next) ? L"" : L" (another mod's handler)");
         }
-        /* the cancel: only when this build's cancel input (slot 0xE0) is seen to end in slot 0xEF (jmp [rax+0x778]) */
+        /* the cancel: only when this build's cancel input is seen to end in the cancel slot (jmp [rax+slot*8]) */
         uint8_t* in = (uint8_t*)g_vtMain[VT_CANCEL_INPUT_SLOT];
+        uint8_t cancelJmp[6];
+        CancelJmpOf(cancelJmp);
         int seen = 0;
         for (int i = 0; InGame(in) && Readable(in, 0xA0) && i + 6 <= 0xA0 && !seen; ++i)
-            seen = !memcmp(in + i, kCancelJmp, sizeof(kCancelJmp));
+            seen = !memcmp(in + i, cancelJmp, sizeof(cancelJmp));
         for (int i = 0; seen && i + 7 <= 0x40 && !g_cancelPendOff; ++i)      /* cmp byte [rbx+disp32], 0 */
             if (in[i] == 0x80 && in[i + 1] == 0xBB && in[i + 6] == 0x00) {
                 int32_t d; memcpy(&d, in + i + 2, 4);
@@ -3179,7 +3233,8 @@ static void InstallMenuRow(uint8_t* base, uint8_t* decide, uint8_t* text, uint8_
         void* mineC = (void*)OnMainCancel;
         void* nextK = g_vtMain[VT_CAN_CANCEL_SLOT];
         void* mineK = (void*)OnMainCanCancel;
-        if (!seen) Log(L"main menu cancel: the cancel input (slot 0xE0, %p) does not end in slot 0xEF here: B/Esc left to the game", in);
+        if (!seen) Log(L"main menu cancel: the cancel input (slot %x, %p) does not end in slot %x here: B/Esc left to the game",
+                       (uint32_t)VT_CANCEL_INPUT_SLOT, in, (uint32_t)VT_CANCEL_SLOT);
         else if (WriteMem(&g_vtMain[VT_CANCEL_SLOT], &mineC, 8)) {
             g_nextMainCancel = (Fn1)nextC;
             if (WriteMem(&g_vtMain[VT_CAN_CANCEL_SLOT], &mineK, 8)) g_nextMainCanCancel = (Fn1)nextK;
@@ -3482,7 +3537,7 @@ static int L_HitInfo(void* lua)
     U.luaSetInteger(lua, r);
     return 1;
 }
-/* the lost-link test: RVNG_LinkLoss(0) fired, (1) +0x804 after, (2) +0x538 after, (3) seconds into 14 when fired */
+/* the lost-link test: RVNG_LinkLoss(0) fired, (1) GM_FINISHED after, (2) GM_END_KIND after, (3) seconds into 14 when fired */
 static int L_LinkLoss(void* lua)
 {
     double v = 0;
@@ -3805,7 +3860,14 @@ static int L_WireInfo(void* lua)
     return 1;
 }
 /* web gate calls seen (A + B) and how many the game itself would have answered true */
-static int L_GateCalls(void* lua) { U.luaSetInteger(lua, g_gateCalls[0] + g_gateCalls[1]); return 1; }
+/* the calls A's and B's own hooks took. (0.5.9) A gate folded into another's code (the 2026-12-01 build: A is the
+ * master-data gate, asked every frame) has no hook of its own: its calls can't be told from the other gate's, and are
+ * not counted here (so the prod test's "not asked again" sees B only on that build) */
+static int L_GateCalls(void* lua)
+{
+    U.luaSetInteger(lua, (g_gateCover[0] < 0 ? g_gateCalls[0] : 0) + (g_gateCover[1] < 0 ? g_gateCalls[1] : 0));
+    return 1;
+}
 static int L_MapRequests(void* lua) { U.luaSetInteger(lua, g_mapRequests); return 1; }
 static int L_LastMap(void* lua)
 {
@@ -3949,6 +4011,32 @@ static uint8_t* GateAt(uint8_t* call, const uint8_t* head, const wchar_t* what)
     return NULL;
 }
 
+/* (game update of 2026-12-01) The linker of that build folds identical functions: gate A and the master-data gate are
+ * one function there (0x14793fce0; before, gate A had a code twin and was found through its call site), and so are the
+ * lobbies and items gates (0x14795ac40). Every gate's detour answers false the same way (only its counters differ), so a
+ * gate whose code is a gate already hooked is covered by that hook: counted in, never hooked twice (a second hook would
+ * find RVNG's own jump and refuse). g_gateAt keeps each hooked gate's code; the one it shares with, or -1. */
+static uint8_t* g_gateAt[GATE_N];
+static int GateSharedWith(const uint8_t* at, int self)
+{
+    for (int j = 0; at && j < GATE_N; ++j)
+        if (j != self && g_gateAt[j] == at) return j;
+    return -1;
+}
+static int HookGate(int i, uint8_t* at, const char* lens, const wchar_t* what)
+{
+    int j = GateSharedWith(at, i);
+    if (j >= 0) {
+        Log(L"%s: the same code as gate %d (exe+%x, folded by the game's linker): covered by that hook", what, j,
+            (uint32_t)(at - g_exe));
+        g_gateCover[i] = (int8_t)j;
+        return 1;
+    }
+    int ok = HookInline(at, lens, (void*)kGateDetour[i], (void**)&g_origGate[i], what);
+    if (ok) g_gateAt[i] = at;
+    return ok;
+}
+
 /* D9's nine more gates (every install): false, like A and B */
 static int InstallMoreGates(uint8_t* const at[GATE_N])
 {
@@ -3958,8 +4046,7 @@ static int InstallMoreGates(uint8_t* const at[GATE_N])
     };
     int n = 0;
     for (int i = GATE_USER; i < GATE_N; ++i)
-        n += HookInline(at[i], i == GATE_BLOCKS ? LENS_WEB_GATE_BLOCKS : LENS_WEB_GATE_TPL, (void*)kGateDetour[i],
-                        (void**)&g_origGate[i], kWhat[i]);
+        n += HookGate(i, at[i], i == GATE_BLOCKS ? LENS_WEB_GATE_BLOCKS : LENS_WEB_GATE_TPL, kWhat[i]);
     g_wallGatesIn = n;
     return n;
 }
@@ -3987,7 +4074,7 @@ static DWORD WINAPI Worker(void* arg)
         { L"web gate A call site", kSigWebGateACall, kSigWebGateACallMask, sizeof(kSigWebGateACall), NULL, 0 },
         { L"web gate B", kSigWebGateB, NULL, sizeof(kSigWebGateB), NULL, 0 },
         { L"phaseIndex gate", kSigPhaseGate, kSigPhaseGateMask, sizeof(kSigPhaseGate), NULL, 0 },
-        { L"SetState", kSigSetState, NULL, sizeof(kSigSetState), NULL, 0 },
+        { L"SetState", kSigSetState, kSigSetStateMask, sizeof(kSigSetState), NULL, 0 },
         { L"NextState", kSigNextState, kSigNextStateMask, sizeof(kSigNextState), NULL, 0 },
         { L"menu transition", kSigTransition, NULL, sizeof(kSigTransition), NULL, 0 },
         { L"RequestChangeMap", kSigChangeMap, NULL, sizeof(kSigChangeMap), NULL, 0 },
@@ -4157,8 +4244,8 @@ static DWORD WINAPI Worker(void* arg)
 
     /* D5 and D7 in every install (0.2.4): the web gates answer false whether or not the test logger is on */
     int n = 0;
-    n += HookInline(gateA, LENS_WEB_GATE_A, (void*)OnGateA, (void**)&g_origGate[0], L"web gate A");
-    n += HookInline(pats[P_GATE_B].hit, LENS_WEB_GATE_B, (void*)OnGateB, (void**)&g_origGate[1], L"web gate B");
+    n += HookGate(0, gateA, LENS_WEB_GATE_A, L"web gate A");        /* (the master-data gate's code since 2026-12-01) */
+    n += HookGate(1, pats[P_GATE_B].hit, LENS_WEB_GATE_B, L"web gate B");
     if (n != 2) Log(L"WARNING: only %d of the 2 web gates hooked: the game's online code is not fully held back", n);
     /* D8 in every install too: the game's cheat reports are never made */
     int d8 = HookInline(pats[P_REPORT_CHEAT].hit, LENS_REPORT_CHEAT, (void*)OnReportCheat, (void**)&g_origReportCheat,
@@ -4172,6 +4259,7 @@ static DWORD WINAPI Worker(void* arg)
      * SetState / NextState on LIVE(), the score function on loopback (+ guest or hit), AuthoritativeApply on guest */
     int m = 0;
     m += HookInline(pats[P_PHASE].hit, LENS_PHASE_GATE, (void*)OnPhaseGate, (void**)&g_origPhase, L"phaseIndex gate");
+    GmLayoutRead(pats[P_SET].hit);
     m += HookInline(pats[P_SET].hit, LENS_SET_STATE, (void*)OnSetState, (void**)&g_origSetState, L"SetState");
     m += HookInline(pats[P_NEXT].hit, LENS_NEXT_STATE, (void*)OnNextState, (void**)&g_origNextState, L"NextState");
     m += HookInline(pats[P_MAP].hit, LENS_CHANGE_MAP, (void*)OnChangeMap, (void**)&g_origChangeMap, L"RequestChangeMap");

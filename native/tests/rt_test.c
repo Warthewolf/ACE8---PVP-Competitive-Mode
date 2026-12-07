@@ -181,13 +181,13 @@ static void TestGameLogic(void)
     CHECK(R32(udm, 0xf3c) == 30, L"not armed: +0xf3c untouched");
 
     *(void**)gm = g_fakeVt; g_gm = gm; g_gmVt = g_fakeVt;
-    gm[GM_STATE] = 15; *(int32_t*)(gm + 0x80c) = 0;
+    gm[GM_STATE] = 15; *(int32_t*)(gm + GM_TERMINATE) = 0;
     g_cfg.w1 = 0; AfterState(gm, L"test", 14);
-    CHECK(R32(gm, 0x80c) == 0, L"w1=0: +0x80c untouched");
+    CHECK(R32(gm, GM_TERMINATE) == 0, L"w1=0: the terminate field untouched");
     g_cfg.w1 = 1; AfterState(gm, L"test", 14);
-    CHECK(R32(gm, 0x80c) == 2, L"w1=1: +0x80c = 2 on state 15");
-    gm[GM_STATE] = 14; *(int32_t*)(gm + 0x80c) = 0; AfterState(gm, L"test", 13);
-    CHECK(R32(gm, 0x80c) == 0, L"W1 only on state 15");
+    CHECK(R32(gm, GM_TERMINATE) == 2, L"w1=1: the terminate field = 2 on state 15");
+    gm[GM_STATE] = 14; *(int32_t*)(gm + GM_TERMINATE) = 0; AfterState(gm, L"test", 13);
+    CHECK(R32(gm, GM_TERMINATE) == 0, L"W1 only on state 15");
     CHECK(LiveGM() == gm, L"game mode alive while its vtable is unchanged");
     *(void**)gm = NULL;
     CHECK(LiveGM() == NULL, L"game mode dropped once its vtable changes");
@@ -475,6 +475,62 @@ static void TestMenuRow(void)
     g_nextText = NULL; g_nextMainDecide = NULL; g_nextMainCancel = NULL; g_nextMainCanCancel = NULL;
 }
 
+/* ---- (0.5.9) the game update of 2026-12-01: menu slots and the game mode's layout read from the game's own code ---- */
+static void TestLayoutRead(void)
+{
+    uint8_t dec[64];
+    memcpy(dec, kSigMainDecide, sizeof(kSigMainDecide));
+    dec[46] = 0xA8; dec[47] = 0x07; dec[48] = 0; dec[49] = 0;           /* call [rax+0x7a8]: the build of 2026-12-01 */
+    g_vtShift = 99;
+    VtShiftRead(dec);
+    CHECK(g_vtShift == 0 && VT_BASE_SLOT == 0xE0 && VT_DECIDE_SLOT == 0xEF && VT_CANCEL_INPUT_SLOT == 0xE1 &&
+          VT_CANCEL_SLOT == 0xF0 && VT_CAN_CANCEL_SLOT == 0xE6 && VF_SELECTED_CMD == 0xF5 && VF_SELECTED_IDX == 0xF4 &&
+          VT_NEXT_SLOT == 0x112, L"menu slots: the build of 2026-12-01 (call [rax+0x7a8])");
+    uint8_t j[6];
+    CancelJmpOf(j);
+    CHECK(j[0] == 0xFF && j[1] == 0xA0 && j[2] == 0x80 && j[3] == 0x07 && j[4] == 0 && j[5] == 0, L"cancel jump: jmp [rax+0x780]");
+    dec[46] = 0xA0;                                                     /* call [rax+0x7a0]: the builds before it */
+    VtShiftRead(dec);
+    CancelJmpOf(j);
+    CHECK(g_vtShift == -1 && VT_BASE_SLOT == 0xDF && VT_DECIDE_SLOT == 0xEE && VT_CANCEL_SLOT == 0xEF && j[2] == 0x78,
+          L"menu slots: the builds before 2026-12-01 (0xDF / 0xEE / jmp [rax+0x778])");
+    dec[46] = 0xA3;                                                     /* not a slot: left as it was */
+    VtShiftRead(dec);
+    CHECK(g_vtShift == -1, L"menu slots: a displacement that is no slot is not used");
+    dec[44] = 0xE8;
+    g_vtShift = 0;
+    VtShiftRead(dec);
+    VtShiftRead(NULL);
+    CHECK(g_vtShift == 0, L"menu slots: no call there, the build of 2026-12-01's");
+
+    uint8_t ss[sizeof(kSigSetState)];
+    memcpy(ss, kSigSetState, sizeof(ss));
+    g_gmShift = 5;
+    GmLayoutRead(ss);
+    CHECK(g_gmShift == 0 && GM_STATE == 0x760 && GM_END_KIND == 0x540 && GM_NETOBJ == 0x740 && GM_FINISHED == 0x80c &&
+          GM_TERMINATE == 0x814 && GM_LOADING == 0x5f9, L"game mode: the build of 2026-12-01 (state byte +0x760)");
+    ss[SET_STATE_DISP] = 0x58;                                          /* +0x758: the builds before it */
+    GmLayoutRead(ss);
+    CHECK(g_gmShift == -8 && GM_STATE == 0x758 && GM_END_KIND == 0x538 && GM_FINISHED == 0x804 && GM_TERMINATE == 0x80c,
+          L"game mode: the builds before 2026-12-01 (state byte +0x758)");
+    ss[SET_STATE_DISP + 1] = 0x17;                                      /* +0x1758: too far, not used */
+    GmLayoutRead(ss);
+    GmLayoutRead(NULL);
+    CHECK(g_gmShift == -8, L"game mode: an implausible state byte offset is not used");
+    {   /* the network object's slots (LbRegisterGM): the bytes each build has at vf+0xc48's target and vf+0xc50 */
+        uint8_t a[8], b[10];
+        static const uint8_t oldA[8] = { 0x48, 0x83, 0xB9, 0x38, 0x07, 0x00, 0x00, 0x00 };
+        static const uint8_t oldB[10] = { 0x48, 0x8B, 0x89, 0x38, 0x07, 0x00, 0x00, 0x48, 0x85, 0xC9 };
+        static const uint8_t newA[8] = { 0x48, 0x83, 0xB9, 0x40, 0x07, 0x00, 0x00, 0x00 };
+        static const uint8_t newB[10] = { 0x48, 0x8B, 0x89, 0x40, 0x07, 0x00, 0x00, 0x48, 0x85, 0xC9 };
+        GmNetSlotBytes(a, b);
+        CHECK(!memcmp(a, oldA, 8) && !memcmp(b, oldB, 10), L"game mode: the network slots' bytes on the old build (+0x738)");
+        g_gmShift = 0; GmNetSlotBytes(a, b);
+        CHECK(!memcmp(a, newA, 8) && !memcmp(b, newB, 10), L"game mode: the network slots' bytes on the 2026-12-01 build (+0x740)");
+    }
+    g_gmShift = 0; g_vtShift = 0;
+}
+
 /* ---- 5g. D1's filter (docs/re/D1_FILTER.md) ---- */
 static void TestFilter(void)
 {
@@ -705,6 +761,21 @@ static void TestWall(void)
     CHECK(InstallMoreGates(at) == 2 && g_wallGatesIn == 2, L"D9: the gates found are hooked, the missing ones skipped");
     CHECK(((FakeGateFn)(void*)gs)(ctrl) == 0 && ((FakeGateFn)(void*)gbk)(ctrl) == 0 && g_gateTrue[GATE_SETTINGS] == 1 &&
           g_gateTrue[GATE_BLOCKS] == 1, L"D9: the hooked gates answer false, the game's true counted");
+    /* (0.5.9) the build of 2026-12-01 folds identical gates into one function: a second gate on the same code is
+     * covered by the first hook (counted in), never hooked twice */
+    uint8_t* exeS = g_exe; g_exe = m;
+    memset(g_gateAt, 0, sizeof(g_gateAt)); g_gateAt[GATE_SETTINGS] = gs;
+    CHECK(GateSharedWith(gs, GATE_CURRENCIES) == GATE_SETTINGS && GateSharedWith(gs, GATE_SETTINGS) == -1 &&
+          GateSharedWith(gbk, GATE_CURRENCIES) == -1 && GateSharedWith(NULL, 0) == -1, L"D9: a gate's shared code is known");
+    CHECK(HookGate(GATE_CURRENCIES, gs, LENS_WEB_GATE_TPL, L"test shared gate") == 1 && g_gateAt[GATE_CURRENCIES] == NULL &&
+          ((FakeGateFn)(void*)gs)(ctrl) == 0, L"D9: a gate folded into one already hooked is covered, not hooked again");
+    {   /* the folded gate is known as the hooking one's: StartLogin's gate-B check still fires through it */
+        int j = GateSharedWith(gs, GATE_CURRENCIES);
+        CHECK(j >= 0 && g_gateCover[GATE_CURRENCIES] == j && GateIs(j, GATE_CURRENCIES) && !GateIs(GATE_CURRENCIES, j),
+              L"D9: a folded gate's calls are the hooking gate's");
+        g_gateCover[GATE_CURRENCIES] = -1;
+    }
+    memset(g_gateAt, 0, sizeof(g_gateAt)); g_exe = exeS;
 
     /* a gate found through its call site: the target's head must be the template's */
     uint8_t* site = m + 0x800;
@@ -1465,6 +1536,20 @@ static void TestCover(void)
     CHECK(!CoverOn() && OnConfirmInput(page) == 1 && OnCancelInput(page) == 1, L"cover: past its cap, the presses are the game's again");
     g_hgCoverUntil = GetTickCount64() + 60000; g_hangarOn = 0;
     CHECK(!CoverOn() && OnConfirmInput(page) == 1, L"cover: outside RVNG's hangar session nothing is held off");
+    /* (0.5.9) a B left pending on a page the walk had already left: cleared on the first tick after the cover is down */
+    uint8_t* base0 = g_menuBaseFn; g_menuBaseFn = (uint8_t*)FakeDecide; vt[VT_BASE_SLOT] = (void*)FakeDecide;
+    uint8_t* left = m + 0x3000; *(void***)left = vt;
+    g_hangarOn = 1; g_hgCover = 1; g_hgCoverUntil = GetTickCount64() + 60000; g_nCoverPages = 0; g_coverStaleCleared = 0;
+    OnConfirmInput(left); OnConfirmInput(page); OnConfirmInput(left);
+    left[0x6c4] = 1;                                     /* (set as the walk pressed it: its tick never ran the cancel) */
+    CHECK(g_nCoverPages == 2 && left[0x6c4] == 1, L"cover: the walk's pages remembered under the cover, once each");
+    g_hgCover = 0;
+    OnConfirmInput(page);
+    CHECK(left[0x6c4] == 0 && g_coverStaleCleared == 1 && g_nCoverPages == 0,
+          L"cover: down, the B left pending on a page the walk left is cleared (not fired the next time it opens)");
+    left[0x6c4] = 1; OnConfirmInput(page);
+    CHECK(left[0x6c4] == 1 && g_coverStaleCleared == 1, L"cover: after that, a page's pending B is the game's again");
+    g_menuBaseFn = base0;
     g_origConfirm = c0; g_origCancelIn = k0; g_cancelPendOff = pend0; g_hangarOn = on0; g_hgCover = 0; g_hgCoverUntil = 0;
     g_activePage = NULL; g_activeLogged = NULL;
     /* the hook itself on this build's prologue (kCancelInputHead): 16 bytes moved to the trampoline whole */
@@ -1476,53 +1561,34 @@ static void TestCover(void)
           L"cover: the cancel input's prologue (2,4,3,4,3) hooks, its 16 bytes whole in the trampoline");
 }
 
-/* (0.5.8) the host's own hits: a "not killed" hit never empties a plane (HostAgree in OnAuthApply). 2026-11-29: Kot's
- * last gun round (5) met the copy's last 5 points: health 0, not dead, invisible to the end of the match */
-static int g_applied; static float g_appliedDmg;
+/* (0.5.9) the host's own hits reach the game's AuthoritativeApply whole: it decides the kill itself (damage >= health).
+ * 0.5.8's HostAgree clamped every lethal one to leave 1 point (dm_h 2026-12-07: the copy lived at 1 point). */
+static int g_applied; static float g_appliedDmg; static uint8_t g_appliedKilled;
 static void StubAuthApply(void* victim, void* info)
 {
     float d; memcpy(&d, info, 4);
-    g_applied++; g_appliedDmg = d;
+    g_applied++; g_appliedDmg = d; g_appliedKilled = ((uint8_t*)info)[0x20];
     uint8_t* p = (uint8_t*)victim;
     *(int32_t*)(p + PLANE_HP) -= (int32_t)(d * 10.0f + 0.5f);
 }
-static void TestHostAgree(void)
+static void TestHostHitsWhole(void)
 {
     uint8_t* m = (uint8_t*)VirtualAlloc(NULL, 16384, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    uint8_t* plane = m; uint8_t* other = m + 0x1800; uint8_t* info = m + 0x3000;
+    uint8_t* plane = m; uint8_t* info = m + 0x3000;
     float f;
-    #define HP(p, v) (*(int32_t*)((p) + PLANE_HP) = (v))
-    #define DMG(v, k) do { f = (v); memcpy(info, &f, 4); info[0x20] = (uint8_t)(k); } while (0)
-    #define GOT() (memcpy(&f, info, 4), f)
-    HP(plane, 100); *(int32_t*)(plane + PLANE_SHIELD) = 0;                       /* (10 points) */
-    DMG(10, 0); CHECK(HostAgree(plane, info) && GOT() == 9.0f, L"host agree: not killed, exactly its 10 points: 9 applied (1 left)");
-    DMG(12, 0); CHECK(HostAgree(plane, info) && GOT() == 9.0f, L"host agree: not killed, more than it has: 9 applied");
-    DMG(9, 0);  CHECK(!HostAgree(plane, info) && GOT() == 9.0f, L"host agree: a hit it survives anyway is left alone");
-    DMG(10, 1); CHECK(!HostAgree(plane, info) && GOT() == 10.0f, L"host agree: a kill is left alone");
-    HP(plane, 10); DMG(5, 0); CHECK(HostAgree(plane, info) && GOT() == 0.0f, L"host agree: at its last point a not-killed hit does nothing");
-    HP(plane, 0); DMG(5, 0); CHECK(!HostAgree(plane, info), L"host agree: a plane already at 0 is not touched");
-    *(int32_t*)(plane + PLANE_SHIELD) = 30; HP(plane, 20); DMG(5, 0);
-    CHECK(HostAgree(plane, info) && GOT() == 4.0f, L"host agree: the shield counts (2 + 3 points: 4 applied)");
-    *(int32_t*)(plane + PLANE_SHIELD) = 0;
-
-    /* the match of 2026-11-29 through the hook: the copy at 10 points takes two 5-point rounds, both "not killed" */
     int32_t guest0 = g_cfg.guest, lb0 = g_cfg.loopback, ready0 = g_lbReady; uint8_t *copy0 = g_lbCopy, *local0 = g_lbLocal;
     AuthApplyFn orig0 = g_origAuthApply;
     g_cfg.guest = 0; g_cfg.loopback = 1; g_lbReady = 1; g_lbCopy = plane; g_lbLocal = NULL; g_origAuthApply = StubAuthApply;
-    g_applied = 0; HP(plane, 100);
-    DMG(5, 0); OnAuthApply(plane, info);
-    DMG(5, 0); OnAuthApply(plane, info);
-    CHECK(g_applied == 2 && g_appliedDmg == 4.0f && *(int32_t*)(plane + PLANE_HP) == 10, L"host agree: Kot's two rounds (the second applied as 4) leave the copy 1 point, alive (was: 0, invisible)");
-    DMG(5, 1); OnAuthApply(plane, info);
-    CHECK(*(int32_t*)(plane + PLANE_HP) <= 0, L"host agree: the next hit, a kill, empties it");
-    HP(other, 50); DMG(5, 0); OnAuthApply(other, info);
-    CHECK(*(int32_t*)(other + PLANE_HP) == 0, L"host agree: another victim (not the match's planes) is the game's");
-    g_cfg.guest = 1; HP(plane, 50); DMG(5, 0); g_lbCopy = NULL; OnAuthApply(plane, info);
-    CHECK(*(int32_t*)(plane + PLANE_HP) == 0, L"host agree: the guest's own hook path is unchanged");
+    *(int32_t*)(plane + PLANE_HP) = 791; *(int32_t*)(plane + PLANE_SHIELD) = 0;
+    f = 79.1f; memcpy(info, &f, 4); info[0x20] = 0;                     /* the lethal hit of dm_h, as TakeDamage passes it */
+    g_applied = 0; OnAuthApply(plane, info);
+    CHECK(g_applied == 1 && g_appliedDmg == 79.1f && g_appliedKilled == 0 && *(int32_t*)(plane + PLANE_HP) <= 0,
+          L"host: a lethal hit on the copy reaches the game whole (it empties the plane; the game marks the kill)");
+    *(int32_t*)(plane + PLANE_HP) = 50;
+    f = 5.0f; memcpy(info, &f, 4); info[0x20] = 0;                      /* exactly what is left */
+    OnAuthApply(plane, info);
+    CHECK(g_applied == 2 && g_appliedDmg == 5.0f && *(int32_t*)(plane + PLANE_HP) == 0, L"host: a hit of exactly what is left is not changed");
     g_cfg.guest = guest0; g_cfg.loopback = lb0; g_lbReady = ready0; g_lbCopy = copy0; g_lbLocal = local0; g_origAuthApply = orig0;
-    #undef HP
-    #undef DMG
-    #undef GOT
 }
 
 void TestMain(void)
@@ -1540,6 +1606,7 @@ void TestMain(void)
     TestOpponent();
     TestLoopback();
     TestMenuRow();
+    TestLayoutRead();
     TestFilter();
     TestGuest();
     TestCheatOff();
@@ -1557,7 +1624,7 @@ void TestMain(void)
     TestMatchStats();
     TestDamageAgree();
     TestCover();
-    TestHostAgree();
+    TestHostHitsWhole();
     T(L"rt_test: %d passed, %d failed", g_pass, g_fail);
     ExitProcess(g_fail ? 1u : 0u);
 }
